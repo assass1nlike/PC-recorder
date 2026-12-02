@@ -1,0 +1,77 @@
+# PC-recorder：Windows 电脑使用记录
+
+在 Windows 上后台记录电脑的使用数据，按天写入 `data/`，可选定时上传到私有的 Hugging Face dataset；每天自动用 LLM 推断各时段在做什么，并提供按天查看的本地仪表盘。
+
+## 使用
+
+- 环境：Python 3.13，在项目根目录建 `.venv` 并安装 `requirements.txt`：
+  ```powershell
+  python -m venv .venv; .venv\Scripts\pip install -r requirements.txt
+  ```
+- 配置：把 `config.example.toml` 复制为 `config.toml` 按需修改（上传仓库、代理、Firefox profile、WSL 发行版、微信解密模块、LLM 接口）。所有字段都可省略，不配置时不上传、不采集微信、不做时段标注。`config.toml` 不进 git。
+- 启动：运行 `start.vbs`，后台无窗口运行。配置了上传仓库时，启动后立即上传一次，之后每 30 分钟一次；休眠恢复约 20 秒后补传，失败 5 分钟后重试，每批最多约 300 MB。临时不想上传时用 `.venv\Scripts\python run.py --no-upload` 手动启动。
+- 停止：`powershell -File stop.ps1`；查看是否在运行：`powershell -File check.ps1`。
+- 开机自启：运行 `install_autostart.ps1`，在启动文件夹创建 `PC-recorder.lnk`，登录后自动运行 `start.vbs`。
+- 某个采集器依赖的配置或外部模块缺失时只跳过该采集器，并记到 `data/errors/`。
+
+## 记录内容
+
+数据全部是 `data/<类别>/YYYY-MM-DD.jsonl`，每行带本地时区时间戳。
+
+- `apps`：每 5 秒一条，按应用名聚合，状态取该应用所有进程中最高的一个。
+  - `tray`：没有可见窗口
+  - `offscreen`：窗口最小化、在其它虚拟桌面或在所有显示器之外
+  - `onscreen`：窗口在屏幕上，但被上层窗口完全遮挡
+  - `visible`：窗口在屏幕上且至少有一部分未被遮挡
+  - 遮挡用上层窗口矩形近似，半透明悬浮窗会被当作遮挡物。
+- `keys`：每次按键一条，含修饰键和前台应用，可还原输入文本。
+- `mouse`：点击和滚轮逐条记录，移动每秒最多一条。
+- `clipboard`：剪贴板变化时记录，文本记全文，图片只记大小和哈希，文件记路径。
+- `browser`：Firefox、Chrome、Edge 的历史访问记录，用 `browser` 字段区分来源。Chrome 和 Edge 读 Default profile，带 `duration_us`（浏览器自己统计的停留时长，微秒），时间戳是 1601 年起的微秒（`epoch: chromium`）。
+- `firefox_dwell`：在 Firefox 里看每个页面的停留时长。只有 Firefox 在前台、未锁屏、2 分钟内有键鼠操作时才计时；网址通过窗口标题到 Firefox 会话文件里匹配，匹配不到记为 unknown（如无痕窗口）。
+- `browser_dwell`：Chrome 和 Edge 在前台时的页面停留，规则同上。网址在页面结束时用窗口标题到浏览器历史库里匹配。
+- `shell`：PowerShell 和 WSL 的命令历史。
+- `ai_sessions/`：Claude Code 和 Codex 的会话文件，按增量复制。
+- `agy_sessions/`：Antigravity 的会话库（明文 SQLite），文件变化时整体复制。
+- `pc_state`：电脑状态，分为使用中、离开（5 分钟无键鼠）、锁屏，每 10 秒判断一次，只在变化时记一条；采样间隔异常变长时记一条 gap，用来区分电脑睡眠和采集器停过。
+- `power_events`：开机、关机、休眠、唤醒、Modern Standby 进出事件，取自 Windows 系统日志，事件时间为 UTC。
+- `recent_files`：Windows 最近打开的文件。
+- `chat_wechat`：微信 4.x 里自己发送的消息（私聊和群聊，对方的消息不记录），含会话 id、消息时间、类型和正文。
+- `wechat_view`：微信里点开了哪个会话，取自会话库里每个会话"清空未读"的时刻，每分钟检查一次。只能反映点开有未读或新消息的会话，不记对方消息内容。
+- `app_detail`：窗口标题之外的应用内信息，用 Windows UI Automation 读前台窗口的界面元素，每 5 秒一次，内容变化才记，规则同页面停留。目前支持：
+  - PDF-XChange：文档名和当前页码，换页时附页面开头约 300 字。
+  - Claude 桌面端：当前会话名和模式（chat 或 code）。
+  - 飞书：当前所在模块（消息、云文档、日历等）。
+- 脱敏：会话文件复制和上传前会把常见格式的密钥（`hf_`、`sk-`、`ghp_` 等）替换成定长的 `前3位 + ***`。源文件里仍是明文。
+
+历史类数据和微信每 10 分钟同步一次。
+
+微信两项依赖一个外部的微信 4.x 数据库解密模块，在 `config.toml` 的 `[wechat] mcp_dir` 指定，接口要求见 `config.example.toml`。不配置则跳过。
+
+## 时段标注
+
+`activity/` 根据已采集的数据推断各时段在做什么。
+
+- `segment.py`：规则切段。按电脑状态切开，使用中的部分以 1 分钟为窗口，取主应用（按键最多，其次可见时长最长，排除系统进程）和项目目录（前台 AI 工具最近一小时内提问的 cwd），二者相同的相邻窗口合并，短于 3 分钟的并入前一段。采集器没运行的区间标为 `nodata`。
+- `summarize.py 日期`：把每段压缩成摘要（窗口标题、按键数、页面、应用内信息、微信点开与发送、AI 提问）发给 LLM，输出项目、类别、一句话描述和置信度，连同依据写入 `data/activities/日期.jsonl`。离开、锁屏、待机不调模型。接口用 Anthropic Messages API 格式，在 `config.toml` 的 `[llm]` 配置。用 Haiku 级别的模型时一天约几十段，花费很低。注意这会把上述摘要（含窗口标题、AI 提问、微信发送内容）发给模型服务方。
+- 自动运行：采集器里的 `daily` 线程每 10 分钟检查一次，每个已结束的日子（过了次日 0:30）标注一次并生成仪表盘数据，休眠或关机错过的日子之后补上，完成的日期记在 `data/_state/daily.json`。要重做某天，从这个文件里删掉该日期即可。当天的仪表盘数据每小时刷新一次，但不做标注。
+
+## 仪表盘
+
+`dashboard/` 是按天查看的静态页面：顶部切换日期；"在做什么"一栏是状态条加活动时间线和列表，点任一时段会展开它的依据；下面是按类别和按项目的用时、应用状态泳道、键鼠每分钟热度、主要使用的应用，以及 AI 提问、浏览器页面停留、应用内信息、微信、剪贴板几个事件流。
+
+- 打开：在项目根目录运行下面的命令，浏览器打开 `http://127.0.0.1:8765/`。只监听本机。
+  ```powershell
+  .venv\Scripts\python -m http.server 8765 --bind 127.0.0.1 --directory dashboard
+  ```
+- 数据：`dashboard/build.py [日期 ...]` 把 `data/` 整理成 `dashboard/days/日期.js`，不给日期时处理所有日期。
+
+## 隐私
+
+- `data/` 和 `dashboard/days/` 含键盘输入全文、剪贴板（可能有密码和 token）、聊天内容，已写入 `.gitignore`，不要放进任何公开位置。
+- 上传前会检查 HF 仓库是否私有，不是私有则拒绝上传。
+
+## 局限
+
+- QQ、Codex 桌面端几乎不向 UI Automation 开放内容，只有窗口标题；Codex 的提问从会话文件取得。
+- 飞书只能读到当前模块，读不到具体聊天或文档。

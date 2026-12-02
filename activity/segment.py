@@ -1,0 +1,377 @@
+'''第一层：按电脑状态和 5 分钟窗口切段，统计各窗口的特征（规则实现，不调用 LLM）。
+
+用法：.venv/Scripts/python -I activity/segment.py 2026-12-01
+'''
+import json
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / 'data'
+WIN = 60  # 窗口长度，秒
+MIN_SEG = 180  # 短于此长度的 active 时段并入前一段，秒
+
+
+def load(kind, day):
+    '''读取 data/<kind>/<day>.jsonl，跳过坏行。'''
+    p = DATA / kind / (day + '.jsonl')
+    out = []
+    if p.exists():
+        for line in p.read_text(encoding='utf-8', errors='replace').splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+    return out
+
+
+def to_ts(s):
+    '''带时区的 ISO 字符串转 epoch 秒。'''
+    return datetime.fromisoformat(s).timestamp()
+
+
+def _subtract(spans, cuts):
+    '''从区间列表 spans 中挖掉 cuts 里的区间。'''
+    for c0, c1 in cuts:
+        nxt = []
+        for x, y in spans:
+            if c1 <= x or c0 >= y:
+                nxt.append((x, y))
+                continue
+            if c0 > x:
+                nxt.append((x, c0))
+            if c1 < y:
+                nxt.append((c1, y))
+        spans = nxt
+    return spans
+
+
+def _mark_nodata(segs, day):
+    '''apps 每 5 秒一条，相邻记录间隔超过 60 秒说明采集器没在运行，这段时间状态未知，标为 nodata。
+    已经是 suspended 的区间不重复标。'''
+    ts = sorted(to_ts(r['ts']) for r in load('apps', day))
+    gaps = [(a, b) for a, b in zip(ts, ts[1:]) if b - a > 60]
+    susp = [(a, b) for a, b, st in segs if st == 'suspended']
+    gaps = _subtract(gaps, susp)
+    out = []
+    for a, b, st in segs:
+        if st == 'suspended':
+            out.append((a, b, st))
+        else:
+            out += [(x, y, st) for x, y in _subtract([(a, b)], gaps)]
+    out += [(g0, g1, 'nodata') for g0, g1 in gaps]
+    return sorted(s for s in out if s[1] - s[0] >= 1.0)
+
+
+def state_timeline(day):
+    '''返回 [(开始, 结束, 状态)]，状态为 active/away/locked/suspended。
+
+    连续出现的相同状态是采集器重启造成的，不当作变化；
+    gap 事件表示进程被挂起 seconds 秒，这段时间标为 suspended。
+    '''
+    evs = sorted(load('pc_state', day), key=lambda r: to_ts(r['ts']))
+    segs = []  # [开始, 结束, 状态]
+    cur = None
+    last_state = None  # gap 之前的状态，gap 结束后延续它
+    for r in evs:
+        t = to_ts(r['ts'])
+        if r['event'] == 'gap':
+            g0 = t - r['seconds']
+            if cur:
+                cur[1] = max(cur[0], g0)
+            segs.append([g0, t, 'suspended'])
+            cur = [t, None, last_state] if last_state else None
+            if cur:
+                segs.append(cur)
+        elif r['event'] == 'state':
+            if cur and cur[2] == r['state']:
+                continue
+            if cur:
+                cur[1] = t
+            cur = [t, None, r['state']]
+            last_state = r['state']
+            segs.append(cur)
+    if cur and cur[1] is None:
+        ap = load('apps', day)
+        end = to_ts(ap[-1]['ts']) if ap else cur[0]
+        cur[1] = max(cur[0], end)  # 最后一段延伸到当天最后一条采集数据
+    segs = [tuple(s) for s in segs if s[1] is not None and s[1] - s[0] >= 1.0]
+    return _mark_nodata(segs, day)
+
+
+def _show():
+    day = sys.argv[1]
+    for a, b, s in state_timeline(day):
+        print(datetime.fromtimestamp(a).strftime('%H:%M:%S'), datetime.fromtimestamp(b).strftime('%H:%M:%S'), s)
+
+
+def domain(url):
+    '''网址取域名，unknown 或解析失败返回空串。'''
+    from urllib.parse import urlparse
+    try:
+        return urlparse(url).netloc.lower()
+    except ValueError:
+        return ''
+
+
+def window_features(day):
+    '''返回 {窗口起点 epoch: 特征 dict}，窗口长度 WIN 秒。
+
+    特征：keys（前台应用 -> 按键数）、mouse（事件数）、pages（(域名, 标题) -> 停留秒数）、clip（剪贴板条数）。
+    页面停留跨窗口时按重叠秒数分摊。
+    '''
+    feats = defaultdict(lambda: {'keys': Counter(), 'mouse': 0, 'pages': Counter(), 'clip': 0, 'visible': Counter()})
+
+    def win(t):
+        return int(t // WIN) * WIN
+
+    for r in load('keys', day):
+        feats[win(to_ts(r['ts']))]['keys'][r.get('app', '')] += 1
+    for r in load('mouse', day):
+        feats[win(to_ts(r['ts']))]['mouse'] += 1
+    for r in load('clipboard', day):
+        feats[win(to_ts(r['ts']))]['clip'] += 1
+    for r in load('apps', day):
+        w = win(to_ts(r['ts']))
+        for a in r.get('apps', []):
+            if a.get('state') == 'visible':
+                feats[w]['visible'][(a.get('app', ''), a.get('title', ''))] += 5
+    for kind in ('firefox_dwell', 'browser_dwell'):
+        for r in load(kind, day):
+            a = to_ts(r['start'])
+            b = a + r['seconds']
+            key = (domain(r.get('url', '')), r.get('title', ''))
+            w = win(a)
+            while w < b:
+                ov = min(b, w + WIN) - max(a, w)
+                if ov > 0:
+                    feats[w]['pages'][key] += round(ov)
+                w += WIN
+    return feats
+
+
+def utc_ts(s):
+    '''以 Z 结尾的 UTC ISO 字符串转 epoch 秒。'''
+    return datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp()
+
+
+def ai_prompts(day):
+    '''返回当天用户向 Claude Code / Codex 的提问：[(epoch, 工具, 项目目录, 文本)]。
+
+    Claude：顶层 user 记录，origin.kind 为 human 且 content 为字符串；cwd 取该记录自带的。
+    Codex：response_item 中 role 为 user 的 message；cwd 取文件里 session_meta。
+    '''
+    import glob
+    lo = datetime.strptime(day, '%Y-%m-%d').timestamp()
+    hi = lo + 86400
+    out = []
+    for f in glob.glob(str(DATA / 'ai_sessions' / 'claude__*.jsonl')):
+        if '__subagents' in f:
+            continue
+        for line in open(f, encoding='utf-8', errors='replace'):
+            if '"human"' not in line:
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if o.get('type') != 'user' or (o.get('origin') or {}).get('kind') != 'human':
+                continue
+            c = (o.get('message') or {}).get('content')
+            if not isinstance(c, str) or 'timestamp' not in o:
+                continue
+            t = utc_ts(o['timestamp'])
+            if lo <= t < hi:
+                out.append((t, 'claude', o.get('cwd', ''), c))
+    for f in glob.glob(str(DATA / 'ai_sessions' / 'codex__*.jsonl')):
+        cwd = ''
+        for line in open(f, encoding='utf-8', errors='replace'):
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            p = o.get('payload') or {}
+            if o.get('type') == 'session_meta':
+                cwd = p.get('cwd', '')
+            elif o.get('type') == 'response_item' and p.get('type') == 'message' and p.get('role') == 'user':
+                t = utc_ts(o['timestamp'])
+                if not (lo <= t < hi):
+                    continue
+                texts = [x.get('text', '') for x in p.get('content', []) if x.get('type') == 'input_text']
+                text = '\n'.join(x for x in texts if not x.lstrip().startswith('# Files mentioned'))
+                out.append((t, 'codex', cwd, text))
+    return sorted(set(out))
+
+
+def wechat_sent(day):
+    '''返回当天微信发送：[(epoch, 会话 id, 文本)]，时间用 msg_ts（ts 在回填时不是真实发送时间）。'''
+    lo = datetime.strptime(day, '%Y-%m-%d').timestamp()
+    hi = lo + 86400
+    out = []
+    d = DATA / 'chat_wechat'
+    for p in sorted(d.glob('*.jsonl')) if d.exists() else []:
+        for line in p.read_text(encoding='utf-8', errors='replace').splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get('type') == 1 and lo <= r.get('msg_ts', 0) < hi:
+                out.append((r['msg_ts'], r.get('conv', ''), r.get('text', '')))
+    return sorted(set(out))
+
+
+def _show_ai():
+    day = sys.argv[1]
+    for t, tool, cwd, text in ai_prompts(day)[-8:]:
+        print(datetime.fromtimestamp(t).strftime('%H:%M'), tool, cwd, repr(text[:60]))
+    w = wechat_sent(day)
+    print('wechat sent:', len(w), [datetime.fromtimestamp(x[0]).strftime('%H:%M') for x in w[:3]], '...')
+
+
+def _show_feats():
+    day = sys.argv[1]
+    f = window_features(day)
+    for w in sorted(f)[-12:]:
+        x = f[w]
+        print(datetime.fromtimestamp(w).strftime('%H:%M'), dict(x['keys'].most_common(2)), x['mouse'], x['pages'].most_common(1), x['clip'], x['visible'].most_common(2))
+
+
+
+def _strip_image_tags(text):
+    '''去掉 Codex 提问里的 <image ...> 占位标签，只留用户写的文字。'''
+    import re
+    return re.sub(r'<image[^>]*>|</image>', '', text).strip()
+
+
+def _details(rows):
+    '''把 app_detail 记录压缩成几行：PDF 按文档给页码范围和一段页面文字，Claude 给会话名，飞书给模块。'''
+    out, pdf = [], {}
+    for r in rows:
+        if r['app'] == 'PXCEditor.exe':
+            d = pdf.setdefault(r['doc'], {'pages': [], 'text': ''})
+            d['pages'].append(r['page'])
+            if r.get('text') and not d['text']:
+                d['text'] = r['text'][:150]
+        elif r['app'] == 'claude.exe':
+            out.append(f"Claude {r.get('mode', '')} 会话「{r.get('title', '')}」")
+        elif r['app'] == 'Feishu.exe':
+            out.append(f"飞书 {r.get('module', '')}")
+        elif r['app'] == 'QQ.exe':
+            out.append(f"QQ 会话「{r.get('chat', '')}」")
+    for doc, d in pdf.items():
+        ps = d['pages']
+        rng = ps[0] if len(set(ps)) == 1 else f'{ps[0]}→{ps[-1]}（翻页 {len(ps)} 次）'
+        out.append(f'PDF「{doc}」第 {rng} 页：{d["text"]}')
+    return list(dict.fromkeys(out))[:10]
+
+
+def build_segments(day):
+    '''把一天切成时段：[{start, end, state, app, project, pages, ai, wechat, ...}]。
+
+    非 active 的状态各自成段；active 区间内按 WIN 窗口取主应用，主应用相同的相邻窗口合并，
+    短于 MIN_SEG 的 active 时段并入前一个 active 时段。
+    '''
+    tl = state_timeline(day)
+    feats = window_features(day)
+    prompts = [(t, tool, cwd, _strip_image_tags(x)) for t, tool, cwd, x in ai_prompts(day)]
+    prompts = [p for p in prompts if p[3]]
+    wx = wechat_sent(day)
+    details = [(to_ts(r['ts']), r) for r in load('app_detail', day)]
+    views = [(r['opened_at'], r.get('name') or r['conv']) for r in load('wechat_view', day)]
+
+    SYSTEM = {'explorer.exe', 'ShellExperienceHost.exe', 'TextInputHost.exe', 'SystemSettings.exe',
+              'SearchHost.exe', 'StartMenuExperienceHost.exe', 'LockApp.exe'}
+
+    def main_app(f):
+        ks = [(a, n) for a, n in f['keys'].most_common() if a not in SYSTEM]
+        if ks:
+            return ks[0][0]
+        vs = [(k[0], n) for k, n in f['visible'].most_common() if k[0] not in SYSTEM]
+        return vs[0][0] if vs else ''
+
+    TOOL_OF = {'ChatGPT.exe': 'codex', 'Codex.exe': 'codex', 'claude.exe': 'claude', 'WindowsTerminal.exe': 'claude'}
+
+    def proj_at(w, tool):
+        '''窗口所属项目：前台应用对应工具的提问中，窗口内第一条的目录；没有则延续此前最近一条（4 小时内）。'''
+        ps = [p for p in prompts if p[1] == tool]
+        inside = [p for p in ps if w <= p[0] < w + WIN]
+        if inside:
+            return inside[0][2]
+        before = [p for p in ps if w - 3600 <= p[0] < w]
+        return before[-1][2] if before else ''
+
+    segs = []
+    for a, b, state in tl:
+        if state != 'active':
+            segs.append({'start': a, 'end': b, 'state': state})
+            continue
+        w = int(a // WIN) * WIN
+        cur = None
+        while w < b:
+            s, e = max(a, w), min(b, w + WIN)
+            app = main_app(feats[w]) if w in feats else ''
+            ai_apps = {'ChatGPT.exe', 'claude.exe', 'Codex.exe', 'WindowsTerminal.exe'}
+            proj = proj_at(w, TOOL_OF[app]) if app in ai_apps else ''
+            if cur and cur['app'] == app and cur['proj'] == proj:
+                cur['end'] = e
+            else:
+                cur = {'start': s, 'end': e, 'state': 'active', 'app': app, 'proj': proj}
+                segs.append(cur)
+            w += WIN
+    merged = []
+    for s in segs:
+        if (s['state'] == 'active' and merged and merged[-1]['state'] == 'active'
+                and s['end'] - s['start'] < MIN_SEG):
+            merged[-1]['end'] = s['end']
+        else:
+            merged.append(s)
+    for s in merged:
+        a, b = s['start'], s['end']
+        s['ai'] = [(tool, cwd, x[:200]) for t, tool, cwd, x in prompts if a <= t < b]
+        s['project'] = s.get('proj') or (Counter(cwd for _, cwd, _ in s['ai'] if cwd).most_common(1)[0][0] if s['ai'] else '')
+        s['wechat'] = [x[:200] for t, _, x in wx if a <= t < b]
+        pages, vis, keys = Counter(), Counter(), Counter()
+        clip = 0
+        for w in range(int(a // WIN) * WIN, int(b), WIN):
+            if w in feats:
+                pages.update(feats[w]['pages'])
+                vis.update(feats[w]['visible'])
+                keys.update(feats[w]['keys'])
+                clip += feats[w]['clip']
+        s['pages'] = [[dom, title, sec] for (dom, title), sec in pages.most_common(5)]
+        s['windows'] = [[app, title[:120], sec] for (app, title), sec in vis.most_common(6)]
+        s['keys'] = dict(keys.most_common(5))
+        s['clip'] = clip
+        s['details'] = _details([r for t, r in details if a <= t < b])
+        s['wechat_view'] = list(dict.fromkeys(n for t, n in views if a <= t < b))[:10]
+    return merged
+
+
+def write_segments(day):
+    out = ROOT / 'data' / 'activities_rule'
+    out.mkdir(parents=True, exist_ok=True)
+    segs = build_segments(day)
+    with open(out / (day + '.jsonl'), 'w', encoding='utf-8') as f:
+        for s in segs:
+            s = dict(s, start=datetime.fromtimestamp(s['start']).isoformat(timespec='seconds'),
+                     end=datetime.fromtimestamp(s['end']).isoformat(timespec='seconds'))
+            f.write(json.dumps(s, ensure_ascii=False) + '\n')
+    return segs
+
+
+def _show_segs():
+    for s in write_segments(sys.argv[1]):
+        print(datetime.fromtimestamp(s['start']).strftime('%H:%M'), datetime.fromtimestamp(s['end']).strftime('%H:%M'),
+              s['state'], s.get('app', ''), s.get('project', '')[-30:], len(s.get('ai', [])), len(s.get('wechat', [])))
+
+
+def main():
+    day = sys.argv[1]
+    kinds = ('pc_state', 'keys', 'mouse', 'firefox_dwell', 'browser_dwell', 'clipboard')
+    print(day, {k: len(load(k, day)) for k in kinds})
+
+
+if __name__ == '__main__':
+    main()

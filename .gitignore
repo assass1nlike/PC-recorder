@@ -1,0 +1,8 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+secrets.json
+dashboard/days/
+config.toml
+.claude/

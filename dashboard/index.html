@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>电脑使用日志</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>电脑使用日志</h1>
+  <button id="prev" title="前一天">‹</button>
+  <select id="day"></select>
+  <button id="next" title="后一天">›</button>
+  <span class="built" id="built"></span>
+</header>
+<main>
+  <section class="card stat span3" id="stat-active"></section>
+  <section class="card stat span3" id="stat-top"></section>
+  <section class="card stat span3" id="stat-keys"></section>
+  <section class="card stat span3" id="stat-ai"></section>
+
+  <section class="card span12"><h2>在做什么</h2><div id="acts"></div><div id="act-detail" class="detail" hidden></div></section>
+  <section class="card span6"><h2>按类别用时</h2><div id="by-cat"></div></section>
+  <section class="card span6"><h2>按项目用时</h2><div id="by-proj"></div></section>
+
+  <section class="card span12"><h2>运行的应用（可见时长前 12 名）</h2><div id="lanes"></div></section>
+  <section class="card span8"><h2>键鼠活跃度（每分钟）</h2><div id="heat"></div></section>
+  <section class="card span4"><h2>主要使用的应用（分钟）</h2><div id="fgtime"></div></section>
+
+  <section class="card span6"><h2>向 AI 提问</h2><ul class="feed" id="feed-ai"></ul></section>
+  <section class="card span6"><h2>浏览器前台页面停留</h2><ul class="feed" id="feed-dwell"></ul></section>
+  <section class="card span6"><h2>应用内（PDF 页码、Claude 会话、飞书模块）</h2><ul class="feed" id="feed-detail"></ul></section>
+  <section class="card span6"><h2>微信</h2><div id="wechat"></div><ul class="feed short" id="feed-wx"></ul></section>
+  <section class="card span12"><h2>剪贴板</h2><ul class="feed" id="feed-clip"></ul></section>
+</main>
+<script src="days/index.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
