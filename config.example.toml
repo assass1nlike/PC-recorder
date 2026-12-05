@@ -21,6 +21,11 @@ distro = ""
 # 留空则不采集微信。
 mcp_dir = ""
 
+[garmin]
+# Garmin Connect 登录 token 目录。先用 garmin_login.py 完成一次性登录写入 token。
+# 留空则用默认路径 data/_state/garmin_tokens/；不配置 token 则不采集 Garmin 数据。
+token_dir = ""
+
 [llm]
 # 时段标注用的模型接口（Anthropic Messages API 格式）。留空 api_key 则不做标注，仪表盘只显示原始数据。
 base_url = "https://api.anthropic.com"
