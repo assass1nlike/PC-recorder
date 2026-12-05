@@ -26,6 +26,7 @@ const CAT = {
 const STATE = { active: ['使用中', '#2fa36b'], away: ['离开', '#c9ced8'], locked: ['锁屏', '#b3b9c6'], suspended: ['待机', '#9aa1b0'], nodata: ['无数据', '#e8eaef'] };
 const IDLE = new Set(['away', 'locked', 'suspended']);
 const APPSTATE = { visible: ['可见', 'var(--visible)'], onscreen: ['被完全遮挡', 'var(--onscreen)'], offscreen: ['不在屏幕', 'var(--offscreen)'], tray: ['托盘', 'var(--tray)'] };
+const POWER_ICON = { standby_enter: '😴', standby_exit: '☀️', sleep: '😴', wake: '☀️', shutdown: '⏻', boot: '🟢', lock: '🔒', unlock: '🔓' };
 
 /* ==== 日期选择与加载 ==== */
 const DAYS = window.DAYS || [];
@@ -52,12 +53,18 @@ function render(D) {
   lanes(D);
   heat(D);
   fgtime(D);
+  keyboard(D);
+  mouseHeat(D);
+  garmin(D);
   wechat(D);
   feed('feed-ai', D.ai, (a) => a.tool + (a.project ? ' · ' + a.project : ''), (a) => a.text);
   feed('feed-dwell', D.dwell, (b) => b.host, (b) => b.title + '（' + dur(b.sec / 60).replace('0 分', b.sec + ' 秒') + '）');
   feed('feed-detail', D.details, (d) => d.app, (d) => d.text);
   feed('feed-wx', D.wxview, () => '点开', (w) => w.name);
+  feed('feed-wxmsg', D.wx_msgs || [], (w) => w.conv ? w.conv.slice(0, 12) : '', (w) => w.text);
   feed('feed-clip', D.clipboard, (c) => c.kind, (c) => c.text);
+  feed('feed-shell', D.shell || [], (s) => s.src, (s) => s.cmd);
+  feed('feed-recent', D.recent_files || [], () => '', (f) => f.name);
 }
 
 /* ==== 统计卡片 ==== */
@@ -67,11 +74,21 @@ function stat(id, num, lbl) {
 }
 function stats(D) {
   const active = sum(D.states.filter((s) => s[2] === 'active').map((s) => s[1] - s[0]));
-  stat('stat-active', dur(active), '使用中的时长（不含采集器未运行的时段）');
+  stat('stat-active', dur(active), '使用中的时长');
   const proj = byKey(D.acts.filter((a) => !IDLE.has(a.state) && a.proj), (a) => a.proj);
   stat('stat-top', proj[0] ? proj[0][0] : '—', proj[0] ? '用时最多的项目（' + dur(proj[0][1]) + '）' : '没有识别出项目');
-  stat('stat-keys', sum(D.keys).toLocaleString(), '按键次数（鼠标点击 ' + sum(D.clicks).toLocaleString() + '）');
+  stat('stat-keys', sum(D.keys).toLocaleString(), '按键次数（点击 ' + sum(D.clicks).toLocaleString() + '）');
   stat('stat-ai', D.ai.length, '向 AI 提问次数');
+  const g = D.garmin;
+  if (g && g.steps != null) {
+    const pct = g.steps_goal ? Math.round(100 * g.steps / g.steps_goal) + '%' : '';
+    stat('stat-steps', g.steps.toLocaleString(), '步数' + (pct ? '（目标 ' + pct + '）' : '') + (g.dist_m ? '，' + (g.dist_m / 1000).toFixed(1) + ' km' : ''));
+    const bb = g.bb_now != null ? g.bb_now + '%' : '—';
+    stat('stat-bb', bb, '体电量（最高 ' + (g.bb_high ?? '—') + '%，最低 ' + (g.bb_low ?? '—') + '%）');
+  } else {
+    $('stat-steps').hidden = true;
+    $('stat-bb').hidden = true;
+  }
 }
 
 /* ==== 在做什么：时间线 + 列表 + 依据 ==== */
@@ -88,6 +105,13 @@ function timeline(D) {
     svg.appendChild(el('line', { x1: x(m), x2: x(m), y1: TOP - 4, y2: H, stroke: 'var(--line)' }));
     svg.appendChild(el('text', { x: x(m), y: 11, 'text-anchor': 'middle' }, hm(m)));
   }
+  // 电源事件标记
+  (D.power || []).forEach((p) => {
+    const icon = POWER_ICON[p.ev] || '·';
+    const tx = el('text', { x: x(p.m), y: TOP + SH / 2 + 4, 'text-anchor': 'middle', 'font-size': 9 }, icon);
+    tx.appendChild(el('title', {}, hm(p.m) + '  ' + p.ev));
+    svg.appendChild(tx);
+  });
   svg.appendChild(el('text', { x: L - 8, y: TOP + 9, 'text-anchor': 'end' }, '状态'));
   svg.appendChild(el('text', { x: L - 8, y: TOP + SH + 6 + 21, 'text-anchor': 'end' }, '活动'));
   D.states.forEach((s) => {
@@ -119,7 +143,6 @@ function timeline(D) {
   lg.appendChild(h('span', '', '颜色较淡：置信度低于 0.6 或采集器未运行'));
   const sc = h('div', 'scroll'); sc.appendChild(svg);
   box.append(lg, sc, list);
-
   function pick(i) {
     rects.forEach((r, j) => r.classList.toggle('on', j === i));
     rows.forEach((r, j) => r && r.classList.toggle('on', j === i));
@@ -196,7 +219,7 @@ function lanes(D) {
   $('lanes').append(lg, sc);
 }
 
-/* ==== 键鼠热度 ==== */
+/* ==== 键鼠活跃度热图（每分钟） ==== */
 function heat(D) {
   const W = 760, LBL = 34, CW = (W - LBL - 6) / 60, CH = 14, TOP = 16, H = TOP + 24 * CH + 4;
   const act = D.keys.map((k, i) => k + D.clicks[i]);
@@ -218,6 +241,131 @@ function fgtime(D) {
   barList('fgtime', Object.entries(D.fg), () => 'var(--accent)');
 }
 
+/* ==== 键盘按键分布（物理布局热图） ==== */
+function keyboard(D) {
+  const box = $('kbd');
+  const cells = D.key_cells || [];
+  if (!cells.length) { box.append(h('p', 'empty', '无按键记录')); return; }
+  const U = 44, PAD = 5, ROWS = 5;
+  const W = 16 * U + PAD, H = ROWS * (U + PAD) + PAD + 20;
+  const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'max-width:760px' });
+  const max = Math.max.apply(null, cells.map((c) => c[4]));
+  const KEYNAME = { backspace: '⌫', tab: 'Tab', caps: 'Caps', enter: '↵', shift: 'Shift', ctrl: 'Ctrl', win: 'Win', alt: 'Alt', space: 'Space', fn: 'Fn' };
+  cells.forEach(([key, ri, ci, w, n]) => {
+    const x0 = PAD + ci * U, y0 = PAD + ri * (U + PAD);
+    const r = el('rect', { x: x0, y: y0, width: w * U - PAD, height: U, rx: 6,
+                            fill: 'var(--accent)', 'fill-opacity': (0.12 + 0.88 * n / max).toFixed(3) });
+    r.appendChild(el('title', {}, (KEYNAME[key] || key) + '  ' + n + ' 次'));
+    svg.appendChild(r);
+    const label = KEYNAME[key] || key;
+    const fs = label.length > 4 ? 8 : 10;
+    svg.appendChild(el('text', { x: x0 + (w * U - PAD) / 2, y: y0 + U / 2 + 4, 'text-anchor': 'middle', 'font-size': fs, fill: n > 0.35 * max ? '#fff' : 'var(--sub)' }, label));
+    if (n > 99) {
+      svg.appendChild(el('text', { x: x0 + (w * U - PAD) - 5, y: y0 + 11, 'text-anchor': 'end', 'font-size': 8, fill: 'var(--sub)' }, n));
+    }
+  });
+  const cap = h('div', 'legend', '全天按键 ' + (D.key_total || 0).toLocaleString() + ' 次，按物理位置显示频次（深色为高频）');
+  box.append(cap, svg);
+  // 高频组合键
+  const ul = $('feed-combos');
+  (D.key_combos || []).forEach(([k, n]) => {
+    const li = h('li');
+    li.append(h('span', 'tx', k), h('span', 'tag', n + ' 次'));
+    ul.appendChild(li);
+  });
+  if (!(D.key_combos || []).length) ul.appendChild(h('li', 'empty', '无'));
+}
+
+/* ==== 鼠标活动分布热图 ==== */
+function mouseHeat(D) {
+  const box = $('mouse-heat');
+  const cells = D.mouse_cells || [];
+  if (!cells.length) { box.append(h('p', 'empty', '无鼠标记录')); return; }
+  const [x0, y0, x1, y1, step] = D.mouse_range;
+  const W = 1100, H = 360;
+  const sx = (x) => ((x - x0) / Math.max(1, x1 - x0)) * (W - 20) + 10;
+  const sy = (y) => ((y - y0) / Math.max(1, y1 - y0)) * (H - 30) + 10;
+  const cw = Math.max(2, (step / Math.max(1, x1 - x0)) * (W - 20));
+  const chh = Math.max(2, (step / Math.max(1, y1 - y0)) * (H - 30));
+  const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' });
+  const max = Math.max.apply(null, cells.map((c) => c[2]));
+  const totalMoves = cells.reduce((a, c) => a + c[2], 0);
+  cells.forEach(([x, y, n]) => {
+    const r = el('rect', { x: sx(x), y: sy(y), width: cw + 0.5, height: chh + 0.5,
+                            fill: 'var(--accent)', 'fill-opacity': (0.05 + 0.95 * Math.sqrt(n / max)).toFixed(3), rx: 1 });
+    r.appendChild(el('title', {}, '屏幕 (' + x + ', ' + y + ') 附近  ' + n + ' 条'));
+    svg.appendChild(r);
+  });
+  const cap = h('div', 'legend', '全天鼠标位置（移动+点击+滚轮，' + totalMoves.toLocaleString() + ' 条，' + Math.round((x1 - x0)) + '×' + Math.round((y1 - y0)) + ' 屏幕范围内 32px 网格聚合）');
+  box.append(cap, svg);
+}
+
+/* ==== Garmin 健康数据 ==== */
+function garmin(D) {
+  const g = D.garmin;
+  if (!g) { $('garmin-card').hidden = true; return; }
+  const box = $('garmin');
+  const rows = [];
+  const add = (k, v) => { if (v != null && v !== '') rows.push([k, v]); };
+  if (g.sleep_sec) {
+    const hh = Math.floor(g.sleep_sec / 3600), mm = Math.round(g.sleep_sec % 3600 / 60);
+    add('睡眠', hh + ' 小时 ' + mm + ' 分' + (g.sleep_deep != null ? '（深睡 ' + Math.round(g.sleep_deep / 60) + ' 分，浅睡 ' + Math.round(g.sleep_light / 60) + ' 分，REM ' + Math.round((g.sleep_rem || 0) / 60) + ' 分）' : ''));
+  }
+  add('静息心率', g.hr_rest ? g.hr_rest + ' bpm（最低 ' + g.hr_min + '，最高 ' + g.hr_max + '）' : null);
+  add('HRV', g.hrv_last_night != null ? '昨夜 ' + g.hrv_last_night + ' ms（周均 ' + (g.hrv_weekly_avg ?? '—') + '）' : null);
+  add('压力', g.stress_avg != null ? '平均 ' + g.stress_avg + '（最高 ' + g.stress_max + '）' : null);
+  add('活动', g.kcal_active != null ? g.kcal_active + ' kcal 活动消耗，共 ' + g.kcal_total + ' kcal；' + g.intensity_min + ' 强度分钟（目标 ' + (g.intensity_goal || '—') + '）' : null);
+  add('血氧', g.spo2 != null ? g.spo2 + '%' : null);
+  add('呼吸', g.resp_avg != null ? '平均 ' + g.resp_avg + ' 次/分' : null);
+  add('爬楼', g.floors ? g.floors + ' 层' : null);
+  const grid = h('div', 'g-grid');
+  rows.forEach(([k, v]) => {
+    const d = h('div', 'g-item');
+    d.append(h('div', 'g-k', k), h('div', 'g-v', v));
+    grid.appendChild(d);
+  });
+  box.appendChild(grid);
+  // 体电量曲线
+  if (g.bb_curve && g.bb_curve.length > 1) {
+    const W = 1100, H = 120, L = 40, T = 10, B = 20;
+    const xs = (i) => L + (i / (g.bb_curve.length - 1)) * (W - L - 10);
+    const ys = (v) => T + (1 - v / 100) * (H - T - B);
+    const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' });
+    for (let v = 0; v <= 100; v += 25) {
+      svg.appendChild(el('line', { x1: L, x2: W - 10, y1: ys(v), y2: ys(v), stroke: 'var(--line)' }));
+      svg.appendChild(el('text', { x: L - 6, y: ys(v) + 4, 'text-anchor': 'end', 'font-size': 10 }, v));
+    }
+    let path = '';
+    g.bb_curve.forEach(([ts, v], i) => { path += (i ? 'L' : 'M') + xs(i).toFixed(1) + ' ' + ys(v).toFixed(1) + ' '; });
+    const area = path + 'L' + xs(g.bb_curve.length - 1).toFixed(1) + ' ' + ys(0).toFixed(1) + 'L' + L + ' ' + ys(0).toFixed(1) + 'Z';
+    svg.appendChild(el('path', { d: area, fill: 'var(--accent)', 'fill-opacity': 0.12 }));
+    svg.appendChild(el('path', { d: path, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 1.8 }));
+    g.bb_curve.forEach(([ts, v], i) => {
+      if (i % Math.ceil(g.bb_curve.length / 8) === 0) {
+        svg.appendChild(el('text', { x: xs(i), y: H - 4, 'text-anchor': 'middle', 'font-size': 10 }, ts.slice(11, 16)));
+      }
+    });
+    const cap = h('div', 'legend', '体电量曲线');
+    box.append(cap, svg);
+  }
+  // 压力曲线
+  if (g.stress_curve && g.stress_curve.length > 1) {
+    const W = 1100, H = 100, L = 40, T = 10, B = 18;
+    const xs = (i) => L + (i / (g.stress_curve.length - 1)) * (W - L - 10);
+    const ys = (v) => T + (1 - v / 100) * (H - T - B);
+    const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' });
+    for (let v = 0; v <= 100; v += 25) {
+      svg.appendChild(el('line', { x1: L, x2: W - 10, y1: ys(v), y2: ys(v), stroke: 'var(--line)' }));
+      svg.appendChild(el('text', { x: L - 6, y: ys(v) + 4, 'text-anchor': 'end', 'font-size': 10 }, v));
+    }
+    let path = '';
+    g.stress_curve.forEach(([, v], i) => { path += (i ? 'L' : 'M') + xs(i).toFixed(1) + ' ' + ys(Math.min(v, 100)).toFixed(1) + ' '; });
+    svg.appendChild(el('path', { d: path, fill: 'none', stroke: 'var(--onscreen)', 'stroke-width': 1.5 }));
+    const cap = h('div', 'legend', '压力曲线');
+    box.append(cap, svg);
+  }
+}
+
 /* ==== 微信 ==== */
 function wechat(D) {
   const W = 520, H = 120, L = 8, B = 20, T = 8, bw = (W - L * 2) / 24;
@@ -237,7 +385,7 @@ function wechat(D) {
 /* ==== 事件流 ==== */
 function feed(id, items, tag, text) {
   const ul = $(id);
-  if (!items.length) { ul.appendChild(h('li', 'empty', '无记录')); return; }
+  if (!items || !items.length) { ul.appendChild(h('li', 'empty', '无记录')); return; }
   items.forEach((it) => {
     const li = h('li');
     li.appendChild(h('span', 't', it.t));

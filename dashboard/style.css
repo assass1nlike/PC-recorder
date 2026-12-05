@@ -45,3 +45,9 @@ svg .seg:hover,svg .seg.on{stroke:var(--ink);stroke-width:1.5}
 .feed .tag{flex:none;font-size:11px;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border-radius:6px;padding:0 6px;height:20px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .feed .tx{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .empty{color:var(--sub);font-size:13px}
+.g-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px 20px;margin-bottom:12px}
+.g-item{padding:8px 10px;background:color-mix(in srgb,var(--accent) 6%,transparent);border-radius:8px}
+.g-k{font-size:11px;color:var(--sub);margin-bottom:2px}
+.g-v{font-size:13px;font-weight:500;word-break:break-word}
+.span2{grid-column:span 2}
+@media(max-width:1000px){.span2{grid-column:span 6}}

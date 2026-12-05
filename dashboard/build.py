@@ -6,7 +6,7 @@
 import json
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / 'activity'))
 import segment as sg  # noqa: E402
 
 OUT = ROOT / 'dashboard' / 'days'
-LANES = 12  # 泳道里最多显示的应用数（按可见时长取前几名）
+LANES = 12
 SYSTEM = {'explorer.exe', 'ShellExperienceHost.exe', 'TextInputHost.exe', 'SystemSettings.exe',
           'SearchHost.exe', 'StartMenuExperienceHost.exe', 'LockApp.exe', 'pythonw.exe'}
 RANK = {'tray': 0, 'offscreen': 1, 'onscreen': 2, 'visible': 3}
@@ -25,7 +25,6 @@ def minute_of(day0, t):
 
 
 def lanes(day, day0):
-    '''每个应用的状态段 [开始分, 结束分, 状态]；相邻采样间隔超过 20 秒视为中断。'''
     segs = defaultdict(list)
     vis = Counter()
     for r in sg.load('apps', day):
@@ -94,19 +93,189 @@ def hhmm(t):
     return datetime.fromtimestamp(t).strftime('%H:%M')
 
 
+# ==== 键盘分布 ====
+# 61 键布局（行×列），用于在页面上画一个按键频次热力的物理布局图
+KEY_ROWS = [
+    ['`', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 'backspace'],
+    ['tab', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\\'],
+    ['caps', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', "'", 'enter'],
+    ['shift', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 'shift'],
+    ['ctrl', 'win', 'alt', 'space', 'alt', 'fn', 'ctrl'],
+]
+WIDE = {'backspace': 2, 'tab': 1.5, '\\': 1.5, 'caps': 1.8, 'enter': 2.2, 'shift': 2.5, 'ctrl': 1.3,
+        'win': 1.3, 'alt': 1.3, 'fn': 1.3, 'space': 6}
+
+
+def key_layout_counts(day):
+    '''按物理按键统计频次（带修饰键的记到主键上），并按键的行列位置输出布局网格。'''
+    cnt = Counter()
+    for r in sg.load('keys', day):
+        k = (r.get('key') or '').lower()
+        if k:
+            cnt[k] += 1
+    total = sum(cnt.values())
+    pos = {}
+    for ri, row in enumerate(KEY_ROWS):
+        c = 0
+        for k in row:
+            pos[k] = [ri, c, WIDE.get(k, 1)]
+            c += WIDE.get(k, 1)
+    cells = []
+    for k, (ri, c, w) in pos.items():
+        n = cnt.get(k, 0)
+        if n:
+            cells.append([k, ri, c, w, n])
+    # 修饰键（ctrl+c 等）里最常出现的组合，展示在旁边
+    combos = Counter()
+    for r in sg.load('keys', day):
+        mods = r.get('mods') or []
+        k = (r.get('key') or '').lower()
+        if mods and k and k not in ('ctrl', 'shift', 'alt', 'win'):
+            combos['+' .join(sorted(m.lower() for m in mods)) + '+' + k] += 1
+    return total, cells, [list(x) for x in combos.most_common(12)]
+
+
+# ==== 鼠标热图 ====
+def mouse_heat(day, step=32):
+    '''把屏幕坐标聚合到 step×step 的格子，返回 [x, y, n] 列表和实际屏幕范围。'''
+    grid = Counter()
+    xs, ys = [], []
+    for r in sg.load('mouse', day):
+        if 'x' not in r:
+            continue
+        x, y = r['x'], r['y']
+        xs.append(x)
+        ys.append(y)
+        grid[(x // step * step, y // step * step)] += 1
+    if not xs:
+        return [], 0, 0, 1920, 1080, 0
+    cells = [[x, y, n] for (x, y), n in grid.items()]
+    return cells, min(xs), min(ys), max(xs), max(ys), step
+
+
+# ==== 电源事件 ====
+def power_events(day, day0):
+    lo, hi = day0, day0 + 86400
+    out = []
+    for r in sg.load('power_events', day):
+        # event_time 是 UTC ISO，需转本地时间戳
+        try:
+            et = r.get('event_time', '')
+            if et:
+                # Python 3.11+ fromisoformat 支持带 Z；旧版手动处理
+                if et.endswith('Z'):
+                    et = et[:-1] + '+00:00'
+                t = datetime.fromisoformat(et).timestamp()
+            else:
+                t = sg.to_ts(r['ts'])
+        except Exception:
+            t = sg.to_ts(r['ts'])
+        if lo - 3600 <= t < hi + 3600:
+            out.append({'m': minute_of(day0, t), 'ev': r.get('event', r.get('type', ''))})
+    return out
+
+
+# ==== Shell 历史 ====
+def shell_history(day):
+    out = []
+    for r in sg.load('shell', day):
+        line = r.get('line') or r.get('command') or ''
+        if line:
+            out.append({'t': (r.get('ts') or '')[:16].replace('T', ' ')[11:16],
+                        'src': r.get('source', 'shell'),
+                        'cmd': line[:300]})
+    return out[-200:]
+
+
+# ==== 最近打开的文件 ====
+def recent_files(day):
+    seen = set()
+    out = []
+    for r in sg.load('recent_files', day):
+        name = r.get('name') or r.get('path') or ''
+        if name and name not in seen:
+            seen.add(name)
+            out.append({'t': (r.get('ts') or '')[:16][11:16], 'name': name[:200]})
+    return out[-100:]
+
+
+# ==== Garmin 健康数据 ====
+def garmin(day):
+    p = ROOT / 'data' / 'garmin' / (day + '.jsonl')
+    if not p.exists():
+        return None
+    kinds = {}
+    for line in p.read_text(encoding='utf-8').splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        kinds[r.get('kind', '')] = r.get('data', {})
+    if not kinds:
+        return None
+    out = {}
+    s = kinds.get('stats') or {}
+    if s:
+        out['steps'] = s.get('totalSteps')
+        out['steps_goal'] = s.get('dailyStepGoal')
+        out['kcal_active'] = s.get('activeKilocalories')
+        out['kcal_total'] = s.get('totalKilocalories')
+        out['hr_rest'] = s.get('restingHeartRate')
+        out['hr_min'] = s.get('minHeartRate')
+        out['hr_max'] = s.get('maxHeartRate')
+        out['stress_avg'] = s.get('averageStressLevel')
+        out['stress_max'] = s.get('maxStressLevel')
+        out['bb_low'] = s.get('bodyBatteryLowestValue')
+        out['bb_high'] = s.get('bodyBatteryHighestValue')
+        out['bb_now'] = s.get('bodyBatteryMostRecentValue')
+        out['dist_m'] = s.get('totalDistanceMeters')
+        out['floors'] = round(s.get('floorsAscended') or 0, 1)
+        out['intensity_min'] = (s.get('moderateIntensityMinutes') or 0) + (s.get('vigorousIntensityMinutes') or 0) * 2
+        out['intensity_goal'] = s.get('intensityMinutesGoal')
+        out['spo2'] = s.get('averageSpo2') or s.get('latestSpo2')
+        out['resp_avg'] = s.get('avgWakingRespirationValue')
+    sl = kinds.get('sleep')
+    if sl:
+        dto = sl.get('dailySleepDTO') or {}
+        out['sleep_sec'] = dto.get('sleepTimeSeconds')
+        out['sleep_deep'] = dto.get('deepSleepSeconds')
+        out['sleep_light'] = dto.get('lightSleepSeconds')
+        out['sleep_rem'] = dto.get('remSleepSeconds')
+        out['sleep_awake'] = dto.get('awakeSleepSeconds')
+    hrv = kinds.get('hrv')
+    if hrv and isinstance(hrv, dict):
+        summ = hrv.get('hrvSummary') or {}
+        out['hrv_weekly_avg'] = summ.get('weeklyAvg')
+        out['hrv_last_night'] = summ.get('lastNight')
+        out['hrv_5min_high'] = summ.get('lastNightFiveMinutesHigh')
+    bb_data = kinds.get('body_battery')
+    if bb_data and isinstance(bb_data, list):
+        out['bb_curve'] = [[r.get('startTimestampLocal', '')[:16], r.get('bodyBatteryLevel')]
+                           for r in bb_data if r.get('bodyBatteryLevel') is not None][:288]
+    stress_data = kinds.get('stress')
+    if stress_data and isinstance(stress_data, list):
+        out['stress_curve'] = [[r.get('startTimestampLocal', '')[:16], r.get('stressLevel')]
+                                for r in stress_data if r.get('stressLevel') is not None][:288]
+    return out
+
+
 def build(day):
     day0 = datetime.strptime(day, '%Y-%m-%d').timestamp()
-    keys, clicks, scroll = per_minute(day, day0)
+    keys_pm, clicks_pm, scroll_pm = per_minute(day, day0)
     wx = sg.wechat_sent(day)
     wechat_hourly = [0] * 24
-    for t, _, _ in wx:
+    wx_msgs = []
+    for t, conv, text in wx:
         wechat_hourly[datetime.fromtimestamp(t).hour] += 1
+        wx_msgs.append({'t': hhmm(t), 'conv': conv, 'text': text[:200]})
     dwell = []
     for kind in ('firefox_dwell', 'browser_dwell'):
         for r in sg.load(kind, day):
             dwell.append({'t': r['start'][11:16], 'sec': r['seconds'], 'host': sg.domain(r.get('url', '')) or '?',
                           'title': r.get('title', ''), 'b': r.get('browser', 'firefox')})
     dwell.sort(key=lambda x: x['t'])
+    total_keys, key_cells, top_combos = key_layout_counts(day)
+    mouse_cells, mx0, my0, mx1, my1, mstep = mouse_heat(day)
     D = {
         'date': day,
         'built': datetime.now().strftime('%Y-%m-%d %H:%M'),
@@ -114,8 +283,9 @@ def build(day):
         'acts': activities(day, day0),
         'apps': lanes(day, day0),
         'fg': fg_minutes(day, day0),
-        'keys': keys, 'clicks': clicks, 'scroll': scroll,
+        'keys': keys_pm, 'clicks': clicks_pm, 'scroll': scroll_pm,
         'wechat': wechat_hourly,
+        'wx_msgs': wx_msgs,
         'ai': [{'t': hhmm(t), 'tool': tool, 'project': Path(cwd).name if cwd else '', 'text': x[:300]}
                for t, tool, cwd, x in (p for p in sg.ai_prompts(day) if sg._strip_image_tags(p[3]))],
         'dwell': dwell,
@@ -126,6 +296,15 @@ def build(day):
         'clipboard': [{'t': r['ts'][11:16], 'kind': r.get('kind', ''),
                        'text': (r.get('text') or ', '.join(r.get('files', [])) or f"{r.get('bytes', '')} 字节")[:200]}
                       for r in sg.load('clipboard', day)],
+        'key_total': total_keys,
+        'key_cells': key_cells,
+        'key_combos': top_combos,
+        'mouse_cells': mouse_cells,
+        'mouse_range': [mx0, my0, mx1, my1, mstep],
+        'power': power_events(day, day0),
+        'shell': shell_history(day),
+        'recent_files': recent_files(day),
+        'garmin': garmin(day),
     }
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / (day + '.js')).write_text('window.DAY = ' + json.dumps(D, ensure_ascii=False, separators=(',', ':')) + ';\n',
