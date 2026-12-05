@@ -130,10 +130,77 @@ def _selected(c):
         return False
 
 
+def _qq_popup_chats():
+    '''枚举 QQ 进程所有顶层窗口，返回标题不是 "QQ" 的独立聊天/资料窗口名列表。'''
+    import ctypes.wintypes as wt
+    user32 = ctypes.windll.user32
+    EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    qq_pids = {p.pid for p in psutil.process_iter(['pid', 'name'])
+               if (p.info.get('name') or '').lower().startswith('qq')}
+    skip = {'QQ', 'QQKit', 'QQEX', '资料卡', ''}
+    chats = []
+
+    def cb(hwnd, _):
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value not in qq_pids:
+            return True
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls_buf, 256)
+        if cls_buf.value != 'Chrome_WidgetWin_1':
+            return True
+        t_buf = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(hwnd, t_buf, 512)
+        t = t_buf.value.strip()
+        if t and t not in skip:
+            chats.append(t)
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(cb), 0)
+    return chats
+
+
+def _qq_recent_media(max_lines=200):
+    '''从 qqkit 当日日志里提取最近查看的图片/文件路径（取最新一条）。'''
+    import pathlib, re as _re, datetime
+    logdir = pathlib.Path(r'C:\Users\15951\Documents\Tencent Files\1595191677\qqkit')
+    if not logdir.exists():
+        return None
+    today = datetime.date.today().strftime('%Y-%m-%d')
+    log = logdir / f'qq-kit_{today}.log'
+    if not log.exists():
+        return None
+    try:
+        lines = log.read_text(encoding='utf-8', errors='ignore').splitlines()
+    except OSError:
+        return None
+    pat = _re.compile(r'\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.\d+\]\[INFO\]\[ViewerModule\] open .* path=(.+)$')
+    last = None
+    for line in lines[-max_lines:]:
+        m = pat.search(line)
+        if m:
+            last = m
+    if last is None:
+        return None
+    try:
+        ts = datetime.datetime.strptime(last.group(1), '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        return None
+    if (datetime.datetime.now() - ts).total_seconds() > 600:
+        return None
+    return {'ts': last.group(1), 'path': last.group(2)}
+
+
 def _qq(root, title):
-    '''QQ 的聊天区标题；目前 QQ 只开放了框架，读不到时返回 None。'''
-    lst = _find(root, 30, lambda c: c.ControlTypeName in ('HeaderControl', 'TitleBarControl') and c.Name and c.Name != 'QQ')
-    return {'chat': lst.Name} if lst is not None else None
+    '''QQ 信息：独立聊天弹出窗标题 + 最近查看的媒体文件。QQ NT 无障碍树不开放，主窗口读不到内容。'''
+    result = {}
+    chats = _qq_popup_chats()
+    if chats:
+        result['chats'] = chats
+    media = _qq_recent_media()
+    if media:
+        result['last_media'] = media
+    return result if result else None
 
 
 READERS = {'PXCEditor.exe': _pdf, 'claude.exe': _claude, 'Feishu.exe': _feishu, 'QQ.exe': _qq}
