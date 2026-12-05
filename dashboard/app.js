@@ -38,7 +38,7 @@ $('prev').onclick = () => go(DAYS[DAYS.indexOf(cur) - 1]);
 $('next').onclick = () => go(DAYS[DAYS.indexOf(cur) + 1]);
 if (cur) {
   const s = document.createElement('script');
-  s.src = 'days/' + cur + '.js';
+  s.src = 'days/' + cur + '.js?v=' + Date.now();
   s.onload = () => render(window.DAY);
   document.body.appendChild(s);
 } else {
