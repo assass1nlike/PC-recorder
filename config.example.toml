@@ -31,3 +31,13 @@ token_dir = ""
 base_url = "https://api.anthropic.com"
 api_key = ""
 model = "claude-haiku-5-5"
+
+[qq]
+# QQ qqkit 日志目录（如 "C:\\Users\\YourName\\Documents\\Tencent Files\\QQ号\\qqkit"）。
+# 留空则不读取 QQ 媒体查看记录。
+log_dir = ""
+
+[qq]
+# QQ qqkit 日志目录（如 "C:\Users\YourName\Documents\Tencent Files\QQ号\qqkit"）。
+# 留空则不读取 QQ 媒体查看记录。
+log_dir = ""

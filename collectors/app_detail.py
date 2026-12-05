@@ -161,9 +161,13 @@ def _qq_popup_chats():
 
 
 def _qq_recent_media(max_lines=200):
-    '''从 qqkit 当日日志里提取最近查看的图片/文件路径（取最新一条）。'''
+    '''从 qqkit 当日日志里提取最近查看的图片/文件路径（取最新一条）。日志目录从 config.toml [qq] log_dir 读取。'''
     import pathlib, re as _re, datetime
-    logdir = pathlib.Path(r'C:\Users\15951\Documents\Tencent Files\1595191677\qqkit')
+    from common import CONFIG
+    log_dir = CONFIG.get('qq', {}).get('log_dir', '')
+    if not log_dir:
+        return None
+    logdir = pathlib.Path(log_dir)
     if not logdir.exists():
         return None
     today = datetime.date.today().strftime('%Y-%m-%d')
