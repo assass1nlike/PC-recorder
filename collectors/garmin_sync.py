@@ -137,6 +137,10 @@ def sync_garmin() -> None:
 
     write_state("garmin", {"last_date": yesterday.isoformat()})
 
+    # 今天的数据在采集器运行期间持续增长，每次都覆盖更新
+    today = date.today()
+    _write_day(today, _fetch_day(api, today))
+
 
 def run() -> None:
     loop_every(INTERVAL, sync_garmin, name="garmin_sync")
