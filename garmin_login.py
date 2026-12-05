@@ -22,9 +22,9 @@ TOKEN_DIR.mkdir(parents=True, exist_ok=True)
 email = input("Garmin Connect 邮箱: ").strip()
 password = getpass.getpass("密码（不显示）: ")
 
-api = Garmin(email=email, password=password, tokenstore=str(TOKEN_DIR))
+api = Garmin(email=email, password=password, is_cn=True)
 try:
-    api.login()
+    api.login(tokenstore=str(TOKEN_DIR))
 except Exception as e:
     # 若启用了 MFA，garminconnect 会抛异常并在控制台提示
     print(f"首次登录异常（若有 MFA，请按提示输入验证码后重试）: {e}")

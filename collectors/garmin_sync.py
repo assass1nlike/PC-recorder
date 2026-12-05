@@ -26,6 +26,7 @@ _GARMIN_CFG = CONFIG.get("garmin", {})
 _TOKEN_DIR = Path(_GARMIN_CFG.get("token_dir", "")) if _GARMIN_CFG.get("token_dir") else (
     DATA / "_state" / "garmin_tokens"
 )
+_IS_CN = bool(_GARMIN_CFG.get("is_cn", True))
 
 try:
     from garminconnect import Garmin
@@ -40,8 +41,8 @@ if not _TOKEN_DIR.exists():
 
 def _api() -> Garmin:
     """加载已存储的 token 返回已登录的 Garmin 客户端。"""
-    api = Garmin(tokenstore=str(_TOKEN_DIR))
-    api.login()
+    api = Garmin(is_cn=_IS_CN)
+    api.login(tokenstore=str(_TOKEN_DIR))
     return api
 
 
