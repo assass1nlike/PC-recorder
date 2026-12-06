@@ -27,3 +27,4 @@ typing_extensions==4.16.0
 zstandard==0.25.0
 uiautomation
 garminconnect==0.3.21
+pycaw

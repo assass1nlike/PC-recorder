@@ -32,6 +32,7 @@ MODULES = {
     "wechatview": "wechat_view",
     "appdetail": "app_detail",
     "garmin": "garmin_sync",
+    "audio": "audio",
     "daily": "daily",
     "upload": "uploader",
 }
