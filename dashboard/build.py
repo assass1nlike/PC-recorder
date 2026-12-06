@@ -199,6 +199,29 @@ def recent_files(day):
     return out[-100:]
 
 
+# ==== 音频播放 ====
+def audio_tracks(day):
+    '''按曲目去重（连续同名只留首条），用相邻曲目切换时间差估算每首听了多久。'''
+    out = []
+    for r in sg.load('audio', day):
+        title = (r.get('title') or '').strip()
+        if not title:
+            continue
+        if out and out[-1]['title'] == title and out[-1]['app'] == (r.get('app') or ''):
+            continue
+        out.append({'t': r['ts'][11:16], 'app': (r.get('app') or '').replace('.exe', ''), 'title': title[:200]})
+    # 相邻差值算时长（分钟），最后一首不知道
+    for i, a in enumerate(out):
+        a['min'] = None
+        if i + 1 < len(out):
+            def mmm(s):
+                return int(s[:2]) * 60 + int(s[3:5])
+            d = mmm(out[i + 1]['t']) - mmm(a['t'])
+            if 0 < d < 240:  # 超过 4 小时的间隔视为中间停了
+                a['min'] = d
+    return out
+
+
 # ==== Garmin 健康数据 ====
 def garmin(day):
     p = ROOT / 'data' / 'garmin' / (day + '.jsonl')
@@ -305,6 +328,7 @@ def build(day):
         'shell': shell_history(day),
         'recent_files': recent_files(day),
         'garmin': garmin(day),
+        'audio': audio_tracks(day),
     }
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / (day + '.js')).write_text('window.DAY = ' + json.dumps(D, ensure_ascii=False, separators=(',', ':')) + ';\n',

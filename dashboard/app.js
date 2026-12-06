@@ -65,6 +65,7 @@ function render(D) {
   feed('feed-clip', D.clipboard, (c) => c.kind, (c) => c.text);
   feed('feed-shell', D.shell || [], (s) => s.src, (s) => s.cmd);
   feed('feed-recent', D.recent_files || [], () => '', (f) => f.name);
+  audioFeed(D.audio || []);
 }
 
 /* ==== 统计卡片 ==== */
@@ -383,6 +384,15 @@ function wechat(D) {
 }
 
 /* ==== 事件流 ==== */
+function audioFeed(tracks) {
+  const card = $('audio-card');
+  if (!tracks || !tracks.length) { if (card) card.hidden = true; return; }
+  if (card) card.hidden = false;
+  feed('feed-audio', tracks,
+    (a) => a.app,
+    (a) => a.title + (a.min != null ? '（' + a.min + ' 分）' : ''));
+}
+
 function feed(id, items, tag, text) {
   const ul = $(id);
   if (!items || !items.length) { ul.appendChild(h('li', 'empty', '无记录')); return; }
