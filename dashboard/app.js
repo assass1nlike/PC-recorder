@@ -49,6 +49,7 @@ function render(D) {
   $('built').textContent = '数据生成于 ' + D.built;
   stats(D);
   timeline(D);
+  phone(D);
   totals(D);
   lanes(D);
   heat(D);
@@ -169,6 +170,39 @@ function showDetail(a) {
   (ev.ai || []).forEach((q) => row('AI 提问', q[0] + ' · ' + (q[1] || '').split(/[\\/]/).pop() + '：' + q[2]));
   (ev.wechat || []).forEach((w) => row('微信发送', w));
   if (ev.clip) row('剪贴板', ev.clip + ' 次');
+  row('手机', (ev.phone || []).map((p) => p[0] + ' ' + p[1] + 's').join('，'));
+}
+
+/* ==== 电脑与手机：同一时间轴上对比 ==== */
+const PHONE_PAL = ['#3b6cf6', '#2fa36b', '#e5704b', '#c2559e', '#e0a43a', '#18a0b5', '#7b5cf0', '#d94a6a'];
+function phone(D) {
+  const P = D.phone;
+  if (!P) { $('phone-card').hidden = true; $('phone-apps-card').hidden = true; return; }
+  const top = P.mins.slice(0, PHONE_PAL.length).map((m) => m[0]);
+  const color = (n) => (n === '桌面' ? '#5b6170' : top.includes(n) ? PHONE_PAL[top.indexOf(n)] : '#8a93a6');
+  const W = 1100, L = 56, TOP = 20, RH = 18, GAP = 8, H = TOP + 3 * (RH + GAP);
+  const x = (m) => L + (m / 1440) * (W - L - 8);
+  const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' });
+  for (let hh = 0; hh <= 24; hh += 2) {
+    svg.appendChild(el('line', { x1: x(hh * 60), x2: x(hh * 60), y1: TOP - 4, y2: H, stroke: 'var(--line)' }));
+    svg.appendChild(el('text', { x: x(hh * 60), y: 12, 'text-anchor': hh === 24 ? 'end' : 'middle' }, pad(hh) + ':00'));
+  }
+  const row = (i, label) => { svg.appendChild(el('text', { x: L - 8, y: TOP + i * (RH + GAP) + 13, 'text-anchor': 'end' }, label)); return TOP + i * (RH + GAP); };
+  const bar = (y, s, e, fill, tip) => { const r = el('rect', { x: x(s), y, width: Math.max(1, x(e) - x(s)), height: RH, rx: 2, fill }); r.appendChild(el('title', {}, hm(s) + '–' + hm(e) + '  ' + tip)); svg.appendChild(r); };
+  let y = row(0, '电脑');
+  D.states.filter((s) => s[2] === 'active').forEach((s) => bar(y, s[0], s[1], STATE.active[1], '电脑使用中'));
+  y = row(1, '手机亮屏');
+  P.screen.forEach((s) => bar(y, s[0], s[1], '#9aa1b0', '亮屏'));
+  y = row(2, '手机应用');
+  P.segs.forEach((s) => bar(y, s[0], s[1], color(s[2]), s[2]));
+  const box = $('phone');
+  box.append(h('div', 'legend', '手机亮屏 ' + dur(P.screen_min) + '，解锁 ' + P.unlocks + ' 次，通知打断 ' + P.notif +
+    ' 次；电脑处于“使用中”时同时在用手机应用 ' + dur(P.both_min) + '。'));
+  const lg = h('div', 'legend');
+  top.concat(['桌面']).forEach((n) => { const s = h('span'); const ic = h('i'); ic.style.background = color(n); s.append(ic, n); lg.appendChild(s); });
+  const sc = h('div', 'scroll'); sc.appendChild(svg);
+  box.append(lg, sc);
+  barList('phone-apps', P.mins.slice(0, 10), color);
 }
 
 /* ==== 按类别 / 项目用时 ==== */

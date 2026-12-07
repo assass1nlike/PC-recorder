@@ -267,6 +267,81 @@ def _details(rows):
     return list(dict.fromkeys(out))[:10]
 
 
+# ==== 手机 ====
+PHONE_NAMES = {
+    'com.tencent.mobileqq': 'QQ', 'com.tencent.mm': '微信', 'com.hihonor.android.launcher': '桌面',
+    'com.zhihu.android': '知乎', 'com.xingin.xhs': '小红书', 'tv.danmaku.bili': 'B站', 'com.sankuai.meituan': '美团',
+    'com.netease.cloudmusic': '网易云音乐', 'com.taobao.taobao': '淘宝', 'com.eg.android.AlipayGphone': '支付宝',
+    'com.gotokeep.keep': 'Keep', 'com.hihonor.wallet': '钱包', 'com.android.settings': '设置', 'com.hihonor.photos': '相册',
+    'com.hihonor.mms': '短信', 'com.hihonor.deskclock': '时钟', 'com.tmall.wireless': '天猫', 'com.honor.browser': '浏览器',
+    'com.hihonor.camera': '相机', 'com.garmin.android.apps.connectmobile': 'Garmin', 'com.taobao.idlefish': '闲鱼',
+    'com.dianping.v1': '大众点评', 'com.jingdong.app.mall': '京东', 'com.tencent.wemeet.app': '腾讯会议',
+    'com.ss.android.lark': '飞书', 'com.ss.android.ugc.aweme': '抖音', 'com.baidu.BaiduMap': '百度地图',
+    'com.autonavi.minimap': '高德地图', 'com.android.incallui': '通话', 'com.hihonor.search': '搜索',
+    'com.hihonor.appmarket': '应用市场', 'com.tencent.androidqqmail': 'QQ邮箱', 'com.zhipuai.qingyan': '智谱清言',
+    'com.larus.nova': '豆包', 'com.aliyun.tongyi': '通义', 'com.mt.mtxx.mtxx': '美图秀秀',
+    'com.zjzy.calendartime': '时光序', 'com.android.providers.media.module': '文件选择',
+    'cn.cyberIdentity.certification': '网络身份认证', 'com.hihonor.parentcontrol': '健康使用手机',
+}
+PHONE_SKIP = {'com.android.systemui', 'com.android.permissioncontroller', 'com.hihonor.android.internal.app'}
+
+
+def _extra_names():
+    '''config.toml [phone.names] 里自定义的 包名 = "显示名"。'''
+    import tomllib
+    p = ROOT / 'config.toml'
+    return tomllib.loads(p.read_text(encoding='utf-8')).get('phone', {}).get('names', {}) if p.exists() else {}
+
+
+PHONE_NAMES.update(_extra_names())
+
+
+def phone_name(pkg):
+    return PHONE_NAMES.get(pkg) or pkg.split('.')[-1]
+
+
+LAUNCHER = 'com.hihonor.android.launcher'
+
+
+def phone_usage(day):
+    '''由 data/phone 的逐条事件还原手机前台应用时段 [(开始, 结束, 包名)]、亮屏时段，以及解锁、通知次数。'''
+    evs = sorted((to_ts(r['ts']), r['ev'], r.get('pkg')) for r in load('phone', day))
+    if not evs:
+        return None
+    segs, screen, notif, unlocks = [], [], 0, 0
+    cur, on = None, None
+
+    def close(t):
+        nonlocal cur
+        if cur and t > cur[0]:
+            if segs and segs[-1][2] == cur[1] and cur[0] - segs[-1][1] < 3:
+                segs[-1][1] = t
+            else:
+                segs.append([cur[0], t, cur[1]])
+        cur = None
+
+    for t, ev, pkg in evs:
+        if ev == 'ACTIVITY_RESUMED' and pkg and pkg not in PHONE_SKIP:
+            if not cur or cur[1] != pkg:
+                close(t)
+                cur = [t, pkg]
+        elif ev == 'ACTIVITY_PAUSED' and cur and pkg == cur[1]:
+            close(t)
+        elif ev == 'SCREEN_INTERACTIVE':
+            on = t
+        elif ev == 'SCREEN_NON_INTERACTIVE':
+            close(t)
+            if on is not None:
+                screen.append([on, t])
+            on = None
+        elif ev == 'KEYGUARD_HIDDEN':
+            unlocks += 1
+        elif ev == 'NOTIFICATION_INTERRUPTION':
+            notif += 1
+    close(evs[-1][0])
+    return {'segs': segs, 'screen': screen, 'unlocks': unlocks, 'notif': notif}
+
+
 def build_segments(day):
     '''把一天切成时段：[{start, end, state, app, project, pages, ai, wechat, ...}]。
 
@@ -280,6 +355,7 @@ def build_segments(day):
     wx = wechat_sent(day)
     details = [(to_ts(r['ts']), r) for r in load('app_detail', day)]
     views = [(r['opened_at'], r.get('name') or r['conv']) for r in load('wechat_view', day)]
+    phone_segs = [x for x in (phone_usage(day) or {}).get('segs', []) if x[2] != LAUNCHER]
 
     SYSTEM = {'explorer.exe', 'ShellExperienceHost.exe', 'TextInputHost.exe', 'SystemSettings.exe',
               'SearchHost.exe', 'StartMenuExperienceHost.exe', 'LockApp.exe'}
@@ -346,6 +422,12 @@ def build_segments(day):
         s['clip'] = clip
         s['details'] = _details([r for t, r in details if a <= t < b])
         s['wechat_view'] = list(dict.fromkeys(n for t, n in views if a <= t < b))[:10]
+        ph = Counter()
+        for x, y, p in phone_segs:
+            o = min(y, b) - max(x, a)
+            if o > 0:
+                ph[phone_name(p)] += o
+        s['phone'] = [[n, round(sec)] for n, sec in ph.most_common(5) if sec >= 10]
     return merged
 
 

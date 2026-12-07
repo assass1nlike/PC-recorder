@@ -222,6 +222,28 @@ def audio_tracks(day):
     return out
 
 
+# ==== 手机使用 ====
+def phone(day, day0, pc_states):
+    '''手机前台应用时段、亮屏时段，以及电脑处于“使用中”时同时在用手机的分钟数。'''
+    P = sg.phone_usage(day)
+    if not P:
+        return None
+    segs, screen = P['segs'], P['screen']
+    mins = Counter()
+    for s, e, p in segs:
+        if p != sg.LAUNCHER:
+            mins[sg.phone_name(p)] += (e - s) / 60
+    pc = [(day0 + a * 60, day0 + b * 60) for a, b, st in pc_states if st == 'active']
+    both = sum(max(0.0, min(e, b) - max(s, a)) for s, e, p in segs if p != sg.LAUNCHER for a, b in pc)
+    return {
+        'segs': [[minute_of(day0, s), minute_of(day0, e), sg.phone_name(p)] for s, e, p in segs if e - s >= 1],
+        'screen': [[minute_of(day0, s), minute_of(day0, e)] for s, e in screen],
+        'mins': [[k, round(v, 1)] for k, v in mins.most_common(15) if v >= 0.5],
+        'screen_min': round(sum(e - s for s, e in screen) / 60, 1),
+        'unlocks': P['unlocks'], 'notif': P['notif'], 'both_min': round(both / 60, 1),
+    }
+
+
 # ==== Garmin 健康数据 ====
 def garmin(day):
     p = ROOT / 'data' / 'garmin' / (day + '.jsonl')
@@ -299,10 +321,12 @@ def build(day):
     dwell.sort(key=lambda x: x['t'])
     total_keys, key_cells, top_combos = key_layout_counts(day)
     mouse_cells, mx0, my0, mx1, my1, mstep = mouse_heat(day)
+    states = [[minute_of(day0, a), minute_of(day0, b), s] for a, b, s in sg.state_timeline(day)]
     D = {
         'date': day,
         'built': datetime.now().strftime('%Y-%m-%d %H:%M'),
-        'states': [[minute_of(day0, a), minute_of(day0, b), s] for a, b, s in sg.state_timeline(day)],
+        'states': states,
+        'phone': phone(day, day0, states),
         'acts': activities(day, day0),
         'apps': lanes(day, day0),
         'fg': fg_minutes(day, day0),

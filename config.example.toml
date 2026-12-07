@@ -37,7 +37,10 @@ model = "claude-haiku-5-5"
 # 留空则不读取 QQ 媒体查看记录。
 log_dir = ""
 
-[qq]
-# QQ qqkit 日志目录（如 "C:\Users\YourName\Documents\Tencent Files\QQ号\qqkit"）。
-# 留空则不读取 QQ 媒体查看记录。
-log_dir = ""
+[phone]
+# adb.exe 路径（Android platform-tools）。留空则在 PATH 里找，找不到则不采集手机。
+# 手机需开启无线调试，并先手动 adb pair 配对一次。
+adb = ""
+
+[phone.names]
+# 仪表盘里手机应用的显示名，补充内置映射没有的包名，如 "com.example.app" = "某应用"。
