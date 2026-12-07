@@ -96,7 +96,7 @@ function stats(D) {
 /* ==== 在做什么：时间线 + 列表 + 依据 ==== */
 function timeline(D) {
   const box = $('acts');
-  if (!D.acts.length) { box.append(h('p', 'empty', '这一天还没有时段标注。')); return; }
+  if (!D.acts.length) { box.append(h('p', 'empty', '这一天还没有时段标注。已结束的日子会在手机数据同步过这一天之后自动标注。')); return; }
   const t0 = Math.floor(Math.min(D.acts[0].s, D.states.length ? D.states[0][0] : 1440) / 60) * 60;
   const t1 = Math.ceil(Math.max(D.acts[D.acts.length - 1].e, D.states.length ? D.states[D.states.length - 1][1] : 0) / 60) * 60;
   const W = 1100, L = 56, TOP = 18, RH = 34, SH = 10, H = TOP + SH + 6 + RH + 6;

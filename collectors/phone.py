@@ -12,6 +12,7 @@
 配置：config.toml [phone] adb = adb.exe 路径；留空则在 PATH 里找，找不到则跳过本采集器。
 '''
 import json
+import time
 import re
 import shutil
 import socket
@@ -128,17 +129,20 @@ def sample() -> None:
     if addr != state.get('addr'):
         state['addr'] = addr
         write_state('phone', state)
+    t_sync = time.time()
     adb('shell', 'dumpsys', 'usagestats', 'flush')
     dump = adb('shell', 'dumpsys', '-t', '200', 'usagestats', 'file', '0', 'daily', timeout=300)
+    if 'file=' not in dump:  # 没拿到数据（连接中途断开等）
+        return
     last = int(state.get('last_ms', 0))
     events = parse(dump, last)
-    if not events:
-        return
-    if not last:  # 首次运行：仍然全部写入（约 10 天的历史）
-        append_jsonl('system', {'event': 'phone_backfill', 'n': len(events)})
-    new_last = events[-1]['t']
-    write(events)
-    state['last_ms'] = new_last
+    if events:
+        if not last:  # 首次运行：仍然全部写入（约 10 天的历史）
+            append_jsonl('system', {'event': 'phone_backfill', 'n': len(events)})
+        write(events)
+        state['last_ms'] = events[-1]['t']
+    # 手机数据已完整覆盖到这个时刻；每日标注据此判断某天是否可以开始（见 daily.py）
+    state['synced_at'] = t_sync
     write_state('phone', state)
 
 

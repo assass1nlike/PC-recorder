@@ -305,7 +305,7 @@ LAUNCHER = 'com.hihonor.android.launcher'
 
 def phone_usage(day):
     '''由 data/phone 的逐条事件还原手机前台应用时段 [(开始, 结束, 包名)]、亮屏时段，以及解锁、通知次数。'''
-    evs = sorted((to_ts(r['ts']), r['ev'], r.get('pkg')) for r in load('phone', day))
+    evs = sorted(((to_ts(r['ts']), r['ev'], r.get('pkg')) for r in load('phone', day)), key=lambda e: e[0])
     if not evs:
         return None
     segs, screen, notif, unlocks = [], [], 0, 0
