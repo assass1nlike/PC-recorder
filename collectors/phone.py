@@ -34,8 +34,11 @@ if not ADB or not Path(ADB).exists():
 
 
 def adb(*args, timeout=60) -> str:
-    r = subprocess.run([ADB, *args], capture_output=True, text=True, encoding='utf-8', errors='replace',
-                       timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        r = subprocess.run([ADB, *args], capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:  # 手机不在线时 connect 会卡住，属正常情况
+        return ''
     return r.stdout + r.stderr
 
 
