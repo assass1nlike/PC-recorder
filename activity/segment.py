@@ -342,6 +342,47 @@ def phone_usage(day):
     return {'segs': segs, 'screen': screen, 'unlocks': unlocks, 'notif': notif}
 
 
+# ==== 屏幕内容 ====
+SCREEN_CHARS = 400  # 每个时段交给模型的屏幕文字上限
+
+
+def screen_frames(day):
+    '''data/screen 的截图记录，补上每屏的停留秒数 dur 和其中有键鼠操作的秒数 input（取自下一条记录的 prev）。'''
+    rows = sorted(load('screen', day), key=lambda r: r['ts'])
+    out = []
+    for i, r in enumerate(rows):
+        if r.get('event'):
+            continue
+        nxt = rows[i + 1].get('prev') if i + 1 < len(rows) else None
+        out.append({**r, 't': to_ts(r['ts']), 'dur': (nxt or {}).get('dur'), 'input': (nxt or {}).get('input')})
+    return out
+
+
+def _in_rect(ln, rect):
+    if not rect:
+        return True
+    x, y, w, h = ln[1:5]
+    cx, cy = x + w / 2, y + h / 2
+    return rect[0] <= cx <= rect[2] and rect[1] <= cy <= rect[3]
+
+
+def screen_text(frames):
+    '''时段内前台窗口里新出现的文字，按出现顺序拼接并截断。'''
+    seen, parts, n = set(), [], 0
+    for f in frames:
+        for i in f.get('new', []):
+            ln = f['lines'][i]
+            s = ln[0]
+            if len(s) < 2 or s in seen or not _in_rect(ln, f.get('rect')):
+                continue
+            seen.add(s)
+            parts.append(s)
+            n += len(s)
+            if n >= SCREEN_CHARS:
+                return ' / '.join(parts)[:SCREEN_CHARS] + '…'
+    return ' / '.join(parts)
+
+
 def build_segments(day):
     '''把一天切成时段：[{start, end, state, app, project, pages, ai, wechat, ...}]。
 
@@ -356,6 +397,7 @@ def build_segments(day):
     details = [(to_ts(r['ts']), r) for r in load('app_detail', day)]
     views = [(r['opened_at'], r.get('name') or r['conv']) for r in load('wechat_view', day)]
     phone_segs = [x for x in (phone_usage(day) or {}).get('segs', []) if x[2] != LAUNCHER]
+    frames = screen_frames(day)
 
     SYSTEM = {'explorer.exe', 'ShellExperienceHost.exe', 'TextInputHost.exe', 'SystemSettings.exe',
               'SearchHost.exe', 'StartMenuExperienceHost.exe', 'LockApp.exe'}
@@ -428,6 +470,9 @@ def build_segments(day):
             if o > 0:
                 ph[phone_name(p)] += o
         s['phone'] = [[n, round(sec)] for n, sec in ph.most_common(5) if sec >= 10]
+        fr = [f for f in frames if a <= f['t'] < b and not f.get('excluded')]
+        s['screen'] = screen_text(fr)
+        s['static'] = [[f['app'], f['title'][:60], f['dur'], f['input']] for f in fr if (f['dur'] or 0) >= 120]
     return merged
 
 

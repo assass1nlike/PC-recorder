@@ -25,6 +25,8 @@ PROMPT = '''下面是我一天中电脑使用的若干时段，按时间顺序�
 - “AI 提问”带有项目目录（cwd），这是判断项目最可靠的依据。ChatGPT.exe 是 Codex 桌面端，claude.exe 是 Claude 桌面端（含 Claude Code）。
 - “可见窗口”是屏幕上可见的应用及窗口标题和秒数，多个窗口可能同时可见，秒数会重叠，仅作参考。
 - “手机前台应用”是同一时段手机上在前台的应用及秒数。如果它占了时段的大部分、而电脑上按键很少，说明我其实在看手机，按手机上的内容判断类别和描述。
+- “屏幕文字”是截屏 OCR 识别出的前台窗口里新出现的文字，有错字，用来判断具体在看或写什么内容。
+- “屏幕停留”是某一屏内容保持不变的秒数及其中有键鼠操作的秒数：长时间不变且几乎无键鼠，通常是在阅读；不变但一直有键鼠，是在原处小幅编辑。
 - 状态为 nodata 的时段采集器没在运行，只有 AI 提问和微信可用，信息不足时置信度要低。
 - 结合前后时段判断，同一件事跨多个时段时描述要一致。
 
@@ -89,6 +91,10 @@ def describe(i, s):
         lines.append('  微信发送: ' + x.replace('\n', ' ')[:80])
     if s.get('clip'):
         lines.append(f'  剪贴板变化 {s["clip"]} 次')
+    if s.get('screen'):
+        lines.append('  屏幕文字: ' + s['screen'])
+    for app, title, dur, inp in s.get('static', [])[:5]:
+        lines.append(f'  屏幕停留: {app}「{title}」{dur}s，其中有键鼠 {inp}s')
     if s.get('phone'):
         lines.append('  手机前台应用: ' + ', '.join(f'{n} {sec}s' for n, sec in s['phone']))
     return '\n'.join(lines)
@@ -128,7 +134,7 @@ def summarize(day):
         rows.append({'start': datetime.fromtimestamp(s['start']).isoformat(timespec='seconds'),
                      'end': datetime.fromtimestamp(s['end']).isoformat(timespec='seconds'),
                      'state': s['state'], **lab, 'model': cfg()['model'] if s['state'] not in FIXED else None,
-                     'evidence': {k: s.get(k) for k in ('app', 'project', 'windows', 'keys', 'pages', 'details', 'wechat_view', 'ai', 'wechat', 'clip', 'phone')}})
+                     'evidence': {k: s.get(k) for k in ('app', 'project', 'windows', 'keys', 'pages', 'details', 'wechat_view', 'ai', 'wechat', 'clip', 'phone', 'screen', 'static')}})
     with open(out_dir / (day + '.jsonl'), 'w', encoding='utf-8') as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + '\n')

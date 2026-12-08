@@ -34,6 +34,7 @@ MODULES = {
     "garmin": "garmin_sync",
     "audio": "audio",
     "phone": "phone",
+    "screen": "screen",
     "daily": "daily",
     "upload": "uploader",
 }

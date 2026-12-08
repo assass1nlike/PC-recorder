@@ -4,9 +4,16 @@
 - 先直连；直连失败且配置了 [upload] proxy 时走代理重试。
 - 增量：用 (size, mtime) 判断文件是否变化，只上传变化的文件。
 - 不上传 data/_state/（本地增量进度）。
+- 进度里每个文件记 [size, mtime, 上传时间]。
+- 截图（data/screens/日期/小时/*.webp）不逐张上传：每个小时结束后打成一个 tar，传到 screens/日期/小时.tar，
+  进度记 [张数, 最新 mtime, 上传时间]。这样仓库文件数每年只增加几千个（HF 建议单仓库不超过约 10 万个文件）。
+  本地截图按这个上传时间满 7 天后删除（见 screen.py），删除后对应的进度条目也清掉。
 """
+import io
 import os
+import tarfile
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from huggingface_hub import HfApi, CommitOperationAdd
@@ -38,14 +45,62 @@ def _set_proxy(on: bool) -> None:
 def _pending(state: dict) -> list[tuple[Path, str, list]]:
     out = []
     for f in DATA.rglob("*"):
-        if not f.is_file() or "_state" in f.relative_to(DATA).parts:
+        parts = f.relative_to(DATA).parts
+        if not f.is_file() or "_state" in parts or parts[0] == "screens":
             continue
         rel = f.relative_to(DATA).as_posix()
         st = f.stat()
         sig = [st.st_size, int(st.st_mtime)]
-        if state.get(rel) != sig:
+        if state.get(rel, [])[:2] != sig:
             out.append((f, rel, sig))
     return out
+
+
+HOUR_GRACE = timedelta(minutes=5)  # 小时结束后再等一会儿，确保这一小时的截图都已写完
+
+
+def screen_hours():
+    """[(小时目录, 仓库路径 screens/日期/小时.tar, [张数, 最新 mtime])]，只含已经结束的小时。"""
+    base = DATA / "screens"
+    out = []
+    if not base.exists():
+        return out
+    now = datetime.now()
+    for d in sorted(base.glob("????-??-??/??")):
+        try:
+            end = datetime.strptime(d.parent.name + d.name, "%Y-%m-%d%H") + timedelta(hours=1)
+        except ValueError:
+            continue
+        files = list(d.glob("*.webp"))
+        if not files or now < end + HOUR_GRACE:
+            continue
+        out.append((d, f"screens/{d.parent.name}/{d.name}.tar", [len(files), int(max(f.stat().st_mtime for f in files))]))
+    return out
+
+
+def _tar(d: Path) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:  # webp 已压缩，tar 不再压缩
+        for f in sorted(d.glob("*.webp")):
+            t.add(f, arcname=f.name)
+    return buf.getvalue()
+
+
+def _upload_screens(api, state) -> int:
+    todo = [(d, rel, sig) for d, rel, sig in screen_hours() if state.get(rel, [])[:2] != sig]
+    for i in range(0, len(todo), 24):
+        part = todo[i:i + 24]
+        api.create_commit(
+            repo_id=REPO,
+            repo_type="dataset",
+            operations=[CommitOperationAdd(path_in_repo=rel, path_or_fileobj=_tar(d)) for d, rel, _ in part],
+            commit_message=f"screens sync: {len(part)} hours",
+        )
+        now = int(time.time())
+        for _, rel, sig in part:
+            state[rel] = sig + [now]
+        write_state("uploader", state)
+    return len(todo)
 
 
 BATCH_BYTES = 300 * 1024 * 1024  # 每次提交的体积上限，批次小则中断后损失小
@@ -69,6 +124,8 @@ def _upload_once() -> int:
     if not api.dataset_info(REPO).private:
         raise RuntimeError(f"{REPO} 不是私有仓库，拒绝上传")
     state = read_state("uploader")
+    for rel in [r for r in state if r.startswith("screens/") and not (DATA / r.removesuffix(".tar")).exists()]:
+        del state[rel]
     pending = _pending(state)
     for chunk in _chunks(pending):
         for f, _, _ in chunk:
@@ -79,11 +136,12 @@ def _upload_once() -> int:
             operations=[CommitOperationAdd(path_in_repo=rel, path_or_fileobj=str(f)) for f, rel, _ in chunk],
             commit_message=f"data sync: {len(chunk)} files",
         )
+        now = int(time.time())
         for f, rel, _ in chunk:
             st = f.stat()
-            state[rel] = [st.st_size, int(st.st_mtime)]
+            state[rel] = [st.st_size, int(st.st_mtime), now]
         write_state("uploader", state)
-    return len(pending)
+    return len(pending) + _upload_screens(api, state)
 
 
 def sample() -> None:

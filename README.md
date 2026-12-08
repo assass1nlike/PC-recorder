@@ -43,6 +43,9 @@
   - Claude 桌面端：当前会话名和模式（chat 或 code）。
   - 飞书：当前所在模块（消息、云文档、日历等）。
 - `garmin`：Garmin Connect 健康数据，每小时同步一次，每天一个文件，`kind` 字段区分 `stats`（步数、卡路里、心率、压力、睡眠得分、体电量等当日汇总）、`sleep`（睡眠阶段详情）、`hrv`、`body_battery`、`stress`、`spo2`、`respiration`。需先运行 `garmin_login.py` 完成一次性登录。
+- `audio`：正在出声的播放器及其窗口标题（曲名），每 10 秒检测，曲目变化时记一条。
+- `phone`：Android 手机的逐条使用事件（应用进入/离开前台、亮熄屏、解锁、通知），通过 adb 无线调试每 15 分钟拉取，按事件发生日期分文件。手机需开启无线调试并先 `adb pair` 配对一次；手机上只保留约 10 天的事件，间隔内连上一次即可补齐。
+- `screen`：屏幕内容变化时截屏（锁屏、隐私窗口、`[screen] exclude` 中的应用除外），用 Windows 自带 OCR 识别文字，记录全部文字行及位置、新出现的行、上一屏的停留时长和其中有键鼠操作的时长。截图存 `data/screens/日期/小时/`，每小时打包上传，上传满 7 天后本地删除。
 - 脱敏：会话文件复制和上传前会把常见格式的密钥（`hf_`、`sk-`、`ghp_` 等）替换成定长的 `前3位 + ***`。源文件里仍是明文。
 
 历史类数据和微信每 10 分钟同步一次。
@@ -63,7 +66,7 @@
 
 - 打开：在项目根目录运行下面的命令，浏览器打开 `http://127.0.0.1:8765/`。只监听本机。
   ```powershell
-  .venv\Scripts\python -m http.server 8765 --bind 127.0.0.1 --directory dashboard
+  .venv\Scripts\python dashboard\serve.py
   ```
 - 数据：`dashboard/build.py [日期 ...]` 把 `data/` 整理成 `dashboard/days/日期.js`，不给日期时处理所有日期。
 

@@ -44,3 +44,7 @@ adb = ""
 
 [phone.names]
 # 仪表盘里手机应用的显示名，补充内置映射没有的包名，如 "com.example.app" = "某应用"。
+
+[screen]
+# 不截图、不识别文字的应用（进程名，如 "KeePass.exe"）。浏览器隐私窗口总是跳过。
+exclude = []

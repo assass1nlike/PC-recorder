@@ -4,6 +4,7 @@ const NS = 'http://www.w3.org/2000/svg';
 const pad = (n) => String(n).padStart(2, '0');
 const hm = (m) => pad(Math.floor(m / 60)) + ':' + pad(Math.floor(m % 60));
 const dur = (m) => (m >= 60 ? Math.floor(m / 60) + ' 小时 ' : '') + Math.round(m % 60) + ' 分';
+const secs = (s) => (s < 60 ? Math.round(s) + ' 秒' : dur(s / 60));
 const sum = (a) => a.reduce((x, y) => x + y, 0);
 function el(tag, attrs, text) {
   const e = document.createElementNS(NS, tag);
@@ -50,6 +51,7 @@ function render(D) {
   stats(D);
   timeline(D);
   phone(D);
+  screen(D);
   totals(D);
   lanes(D);
   heat(D);
@@ -171,6 +173,15 @@ function showDetail(a) {
   (ev.wechat || []).forEach((w) => row('微信发送', w));
   if (ev.clip) row('剪贴板', ev.clip + ' 次');
   row('手机', (ev.phone || []).map((p) => p[0] + ' ' + p[1] + 's').join('，'));
+  (ev.static || []).forEach((x) => row('屏幕停留', x[0].replace('.exe', '') + '「' + x[1] + '」' + secs(x[2]) + '，其中有键鼠 ' + secs(x[3])));
+  row('屏幕文字', ev.screen);
+  const shots = (window.DAY.screen || []).filter((f) => f.img && f.m >= a.s && f.m < a.e);
+  if (shots.length) {
+    const r = h('div', 'row'); const v = h('span', 'v shots');
+    const pick = shots.length > 8 ? shots.filter((_, i) => i % Math.ceil(shots.length / 8) === 0) : shots;
+    pick.forEach((f) => v.appendChild(shot(f)));
+    r.append(h('span', 'k', '截图（' + shots.length + '）'), v); d.appendChild(r);
+  }
 }
 
 /* ==== 电脑与手机：同一时间轴上对比 ==== */
@@ -203,6 +214,34 @@ function phone(D) {
   const sc = h('div', 'scroll'); sc.appendChild(svg);
   box.append(lg, sc);
   barList('phone-apps', P.mins.slice(0, 10), color);
+}
+
+/* ==== 屏幕内容：每张截图一行 ==== */
+function shot(f) {
+  const a = h('a'); a.href = 'screens/' + f.img; a.target = '_blank';
+  const im = h('img'); im.src = a.href; im.loading = 'lazy'; im.title = hm(f.m) + '  ' + f.title;
+  a.appendChild(im); return a;
+}
+function screen(D) {
+  const F = D.screen || [];
+  if (!F.length) { $('screen-card').hidden = true; return; }
+  const box = $('screen');
+  const kept = F.filter((f) => f.img).length;
+  box.append(h('div', 'legend', '共 ' + F.length + ' 屏（只在内容变化时记录），本地仍保留截图的 ' + kept + ' 张，点时间可看截图。停留：这一屏保持不变的时长 / 其中有键鼠操作的时长。'));
+  const ul = h('ul', 'feed tall');
+  F.forEach((f) => {
+    const li = h('li');
+    const t = f.img ? h('a', 't', hm(f.m)) : h('span', 't', hm(f.m));
+    if (f.img) { t.href = 'screens/' + f.img; t.target = '_blank'; }
+    const stay = f.dur != null ? '停留 ' + secs(f.dur) + ' / ' + secs(f.input || 0) : '';
+    const tx = h('span', 'tx', (f.ex ? '（已排除，不截图）' : '') + '「' + f.title + '」' + (f.text ? ' ' + f.text : ''));
+    tx.title = tx.textContent;
+    li.append(t, h('span', 'tag', f.app));
+    if (stay) li.appendChild(h('span', 'tag', stay));
+    li.appendChild(tx);
+    ul.appendChild(li);
+  });
+  box.appendChild(ul);
 }
 
 /* ==== 按类别 / 项目用时 ==== */

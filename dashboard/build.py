@@ -244,6 +244,19 @@ def phone(day, day0, pc_states):
     }
 
 
+# ==== 屏幕内容 ====
+def screen(day, day0):
+    '''每张截图：时间（分钟）、应用、标题、停留秒数、其中有键鼠的秒数、前台窗口里新出现的文字、截图路径（已删除则为空）。'''
+    out = []
+    for f in sg.screen_frames(day):
+        img = f.get('img') or ''
+        out.append({'m': minute_of(day0, f['t']), 'app': f['app'].replace('.exe', ''), 'title': f['title'][:120],
+                    'dur': f['dur'], 'input': f['input'], 'ex': bool(f.get('excluded')),
+                    'text': sg.screen_text([f]) if not f.get('excluded') else '',
+                    'img': img[len('screens/'):] if img and (ROOT / 'data' / img).exists() else ''})
+    return out
+
+
 # ==== Garmin 健康数据 ====
 def garmin(day):
     p = ROOT / 'data' / 'garmin' / (day + '.jsonl')
@@ -353,6 +366,7 @@ def build(day):
         'recent_files': recent_files(day),
         'garmin': garmin(day),
         'audio': audio_tracks(day),
+        'screen': screen(day, day0),
     }
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / (day + '.js')).write_text('window.DAY = ' + json.dumps(D, ensure_ascii=False, separators=(',', ':')) + ';\n',

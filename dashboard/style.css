@@ -52,3 +52,7 @@ svg .seg:hover,svg .seg.on{stroke:var(--ink);stroke-width:1.5}
 .stat-row{display:flex;gap:16px;align-items:stretch}
 .stat-row .stat{flex:1 1 0;min-width:120px}
 @media(max-width:800px){.stat-row{flex-wrap:wrap}.stat-row .stat{flex:1 1 calc(50% - 8px)}}
+.feed.tall{max-height:520px}
+.feed a.t{color:var(--accent);text-decoration:none}
+.shots{display:flex;flex-wrap:wrap;gap:6px}
+.shots img{height:96px;border-radius:4px;border:1px solid var(--line);display:block}
