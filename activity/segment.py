@@ -5,7 +5,7 @@
 import json
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +53,10 @@ def _mark_nodata(segs, day):
     '''apps 每 5 秒一条，相邻记录间隔超过 60 秒说明采集器没在运行，这段时间状态未知，标为 nodata。
     已经是 suspended 的区间不重复标。'''
     ts = sorted(to_ts(r['ts']) for r in load('apps', day))
+    day0 = datetime.strptime(day, '%Y-%m-%d').timestamp()
     gaps = [(a, b) for a, b in zip(ts, ts[1:]) if b - a > 60]
+    if ts and ts[0] - day0 > 60:  # 0 点到当天第一条采集记录之间（电脑关机 / 采集器没启动）
+        gaps.insert(0, (day0, ts[0]))
     susp = [(a, b) for a, b, st in segs if st == 'suspended']
     gaps = _subtract(gaps, susp)
     out = []
@@ -66,20 +69,37 @@ def _mark_nodata(segs, day):
     return sorted(s for s in out if s[1] - s[0] >= 1.0)
 
 
+def _carry_state(day):
+    '''当天第一条记录之前的状态。pc_state 只在变化时写一条，所以跨零点没变状态时当天开头是空的；
+    往前找最多 7 天，取最近一条 state 事件的状态。'''
+    d = datetime.strptime(day, '%Y-%m-%d')
+    for i in range(1, 8):
+        prev = (d - timedelta(days=i)).strftime('%Y-%m-%d')
+        evs = [r for r in load('pc_state', prev) if r['event'] == 'state']
+        if evs:
+            return evs[-1]['state']
+    return None
+
+
 def state_timeline(day):
     '''返回 [(开始, 结束, 状态)]，状态为 active/away/locked/suspended。
 
     连续出现的相同状态是采集器重启造成的，不当作变化；
     gap 事件表示进程被挂起 seconds 秒，这段时间标为 suspended。
+    当天第一条记录之前的状态沿用前一天最后的状态。
     '''
     evs = sorted(load('pc_state', day), key=lambda r: to_ts(r['ts']))
+    day0 = datetime.strptime(day, '%Y-%m-%d').timestamp()
     segs = []  # [开始, 结束, 状态]
-    cur = None
-    last_state = None  # gap 之前的状态，gap 结束后延续它
+    carry = _carry_state(day)
+    last_state = carry
+    cur = [day0, None, carry] if carry else None
+    if cur:
+        segs.append(cur)
     for r in evs:
         t = to_ts(r['ts'])
         if r['event'] == 'gap':
-            g0 = t - r['seconds']
+            g0 = max(day0, t - r['seconds'])  # 跨零点的挂起只算当天的部分
             if cur:
                 cur[1] = max(cur[0], g0)
             segs.append([g0, t, 'suspended'])
