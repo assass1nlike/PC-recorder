@@ -50,15 +50,22 @@ def _subtract(spans, cuts):
 
 
 def _mark_nodata(segs, day):
-    '''apps 每 5 秒一条，相邻记录间隔超过 60 秒说明采集器没在运行，这段时间状态未知，标为 nodata。
-    已经是 suspended 的区间不重复标。'''
+    '''把状态未知的区间标为 nodata，返回状态段和 nodata 段按时间排好的列表。
+
+    两种来源：apps 每 5 秒一条，相邻记录间隔超过 60 秒说明采集器没在运行；
+    状态段根本没覆盖到的区间（当天第一条状态记录之前、最后一条之后）。
+    已经是 suspended 的区间不重复标。
+    '''
     ts = sorted(to_ts(r['ts']) for r in load('apps', day))
     day0 = datetime.strptime(day, '%Y-%m-%d').timestamp()
-    gaps = [(a, b) for a, b in zip(ts, ts[1:]) if b - a > 60]
-    if ts and ts[0] - day0 > 60:  # 0 点到当天第一条采集记录之间（电脑关机 / 采集器没启动）
-        gaps.insert(0, (day0, ts[0]))
+    end = max([ts[-1] if ts else day0] + [b for _, b, _ in segs])
+    outer = _subtract([(day0, end)], [(x, y) for x, y, _ in segs])  # 没有任何状态段覆盖
+    inner = []  # 状态段内部采集断掉的区间
+    for a, b in zip(ts, ts[1:]):
+        if b - a > 60:
+            inner += _subtract([(a, b)], outer)
     susp = [(a, b) for a, b, st in segs if st == 'suspended']
-    gaps = _subtract(gaps, susp)
+    gaps = _subtract(inner + outer, susp)
     out = []
     for a, b, st in segs:
         if st == 'suspended':
@@ -66,7 +73,14 @@ def _mark_nodata(segs, day):
         else:
             out += [(x, y, st) for x, y in _subtract([(a, b)], gaps)]
     out += [(g0, g1, 'nodata') for g0, g1 in gaps]
-    return sorted(s for s in out if s[1] - s[0] >= 1.0)
+    out = sorted(s for s in out if s[1] - s[0] >= 1.0)
+    merged = []  # 挖洞后常常留下首尾相接的碎片，同状态的合成一段
+    for a, b, st in out:
+        if merged and merged[-1][2] == st and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b, st])
+    return [tuple(s) for s in merged]
 
 
 def _carry_state(day):
@@ -92,8 +106,13 @@ def state_timeline(day):
     day0 = datetime.strptime(day, '%Y-%m-%d').timestamp()
     segs = []  # [开始, 结束, 状态]
     carry = _carry_state(day)
-    last_state = carry
-    cur = [day0, None, carry] if carry else None
+    if carry:
+        cur = [day0, None, carry]
+    else:
+        # 前一天没有数据（采集器第一次装上这类情况）：从当天第一条采集记录算起，采集器启动时是 active
+        ap = load('apps', day)
+        cur = [min(to_ts(r['ts']) for r in ap), None, 'active'] if ap else None
+    last_state = cur[2] if cur else None
     if cur:
         segs.append(cur)
     for r in evs:
