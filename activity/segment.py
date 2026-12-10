@@ -11,7 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / 'data'
 WIN = 60  # 窗口长度，秒
-MIN_SEG = 180  # 短于此长度的 active 时段并入前一段，秒
+FLICKER = 120  # 短于此长度的 active 时段并入前一段（切出去又立刻切回来这类抖动），秒
+BRIEF = 180    # 120–180 秒的时段只有与前一段同应用时才并入，否则单独成段
 
 
 def load(kind, day):
@@ -119,13 +120,18 @@ def domain(url):
 def window_features(day):
     '''返回 {窗口起点 epoch: 特征 dict}，窗口长度 WIN 秒。
 
-    特征：keys（前台应用 -> 按键数）、mouse（事件数）、pages（(域名, 标题) -> 停留秒数）、clip（剪贴板条数）。
+    特征：fg（前台应用 -> 停留秒数，取自截屏记录）、keys（前台应用 -> 按键数）、
+    mouse（事件数）、pages（(域名, 标题) -> 停留秒数）、clip（剪贴板条数）。
     页面停留跨窗口时按重叠秒数分摊。
     '''
-    feats = defaultdict(lambda: {'keys': Counter(), 'mouse': 0, 'pages': Counter(), 'clip': 0, 'visible': Counter()})
+    feats = defaultdict(lambda: {'fg': Counter(), 'keys': Counter(), 'mouse': 0, 'pages': Counter(), 'clip': 0,
+                                 'visible': Counter()})
 
     def win(t):
         return int(t // WIN) * WIN
+
+    for f in screen_frames(day):  # 截屏时记录的前台窗口，是唯一真实的“当前前台”信号
+        feats[win(f['t'])]['fg'][f['app']] += f.get('dur') or 30
 
     for r in load('keys', day):
         feats[win(to_ts(r['ts']))]['keys'][r.get('app', '')] += 1
@@ -387,7 +393,7 @@ def build_segments(day):
     '''把一天切成时段：[{start, end, state, app, project, pages, ai, wechat, ...}]。
 
     非 active 的状态各自成段；active 区间内按 WIN 窗口取主应用，主应用相同的相邻窗口合并，
-    短于 MIN_SEG 的 active 时段并入前一个 active 时段。
+    短于 FLICKER 的 active 时段并入前一个 active 时段（更长的短时段保留，见 BRIEF）。
     '''
     tl = state_timeline(day)
     feats = window_features(day)
@@ -403,9 +409,10 @@ def build_segments(day):
               'SearchHost.exe', 'StartMenuExperienceHost.exe', 'LockApp.exe'}
 
     def main_app(f):
-        ks = [(a, n) for a, n in f['keys'].most_common() if a not in SYSTEM]
-        if ks:
-            return ks[0][0]
+        for k in ('fg', 'keys'):  # 截屏记录的前台最可靠；没有截屏（早于截屏采集器）时退回按键数
+            xs = [(a, n) for a, n in f[k].most_common() if a not in SYSTEM]
+            if xs:
+                return xs[0][0]
         vs = [(k[0], n) for k, n in f['visible'].most_common() if k[0] not in SYSTEM]
         return vs[0][0] if vs else ''
 
@@ -440,9 +447,11 @@ def build_segments(day):
             w += WIN
     merged = []
     for s in segs:
-        if (s['state'] == 'active' and merged and merged[-1]['state'] == 'active'
-                and s['end'] - s['start'] < MIN_SEG):
-            merged[-1]['end'] = s['end']
+        prev = merged[-1] if merged else None
+        d = s['end'] - s['start']
+        if (s['state'] == 'active' and prev and prev['state'] == 'active'
+                and (d < FLICKER or (d < BRIEF and prev['app'] == s['app']))):
+            prev['end'] = s['end']  # 太短的一段并入前一段：同应用的是边界抖动，不同的确实是短暂离开
         else:
             merged.append(s)
     for s in merged:
