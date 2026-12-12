@@ -227,6 +227,53 @@ def messages(day, day0):
     return out[-300:] or None
 
 
+BILL_SRC = {'alipay': '支付宝', 'wechat': '微信'}
+
+
+def bills(day, day0):
+    '''当天的账单流水：金额带正负号，正文写对方和商品。'''
+    out = []
+    for r in sg.load('bills', day):
+        try:
+            m = minute_of(day0, sg.to_ts(r['ts']))
+        except (KeyError, ValueError):
+            continue
+        if not 0 <= m <= 1440:
+            continue
+        d, amt = r.get('dir') or '', float(r.get('amount') or 0)
+        sign = '+' if d == 'in' else ('-' if d == 'out' else '')
+        out.append({'m': m, 't': hhmm(day0 + m * 60), 'src': BILL_SRC.get(r.get('src'), ''),
+                    'amt': sign + f'{amt:.2f}',
+                    'text': ((r.get('party') or '') + '  ' + (r.get('item') or '')).strip()[:120],
+                    'dir': d})
+    out.sort(key=lambda x: x['m'])
+    for x in out:
+        x.pop('m')
+    return out or None
+
+
+def calendar(day, day0):
+    '''当天的日历事件。全天事件只写「全天」，其余写开始时间。'''
+    out = []
+    for r in sg.load('calendar', day):
+        try:
+            t = sg.to_ts(r['ts'])
+        except (KeyError, ValueError):
+            continue
+        m = minute_of(day0, t)
+        if not -1440 <= m <= 2880:
+            continue
+        place = r.get('place') or ''
+        if place == 'NULL':  # 日历里的空值会原样写成这四个字母
+            place = ''
+        out.append({'m': m, 't': '全天' if r.get('all_day') else hhmm(t),
+                    'text': ((r.get('title') or '') + ('  @' + place if place else '')).strip()[:140]})
+    out.sort(key=lambda x: x['m'])
+    for x in out:
+        x.pop('m')
+    return out or None
+
+
 # ==== 音频播放 ====
 def audio_tracks(day):
     '''按曲目去重（连续同名只留首条），用相邻曲目切换时间差估算每首听了多久。'''
@@ -489,6 +536,8 @@ def build(day):
         'screen': screen(day, day0),
         'location': location(day, day0),
         'msgs': messages(day, day0),
+        'bills': bills(day, day0),
+        'calendar': calendar(day, day0),
     }
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / (day + '.js')).write_text('window.DAY = ' + json.dumps(D, ensure_ascii=False, separators=(',', ':')) + ';\n',

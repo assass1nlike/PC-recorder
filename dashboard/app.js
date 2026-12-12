@@ -54,6 +54,10 @@ function render(D) {
   locationView(D);
   $('msg-card').hidden = !(D.msgs && D.msgs.length);
   feed('feed-msg', D.msgs || [], (x) => x.tag, (x) => x.text);
+  $('bill-card').hidden = !(D.bills && D.bills.length);
+  feed('feed-bill', D.bills || [], (x) => x.amt, (x) => x.text);
+  $('cal-card').hidden = !(D.calendar && D.calendar.length);
+  feed('feed-cal', D.calendar || [], (x) => x.t, (x) => x.text);
   screen(D);
   totals(D);
   lanes(D);
