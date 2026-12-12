@@ -228,24 +228,38 @@ def _ms(v):
     return 0
 
 
+def _objects(text: str):
+    '''从文本里逐个取出完整的 JSON 对象，跳过夹在中间的坏行。
+
+    termux-location 默认输出多行缩进的 JSON，所以不能按行解析；这个函数对它和单行 JSON 都适用。
+    '''
+    dec = json.JSONDecoder()
+    i, n = 0, len(text)
+    while i < n:
+        i = text.find('{', i)
+        if i < 0:
+            return
+        try:
+            obj, i = dec.raw_decode(text, i)
+        except ValueError:
+            i += 1
+            continue
+        yield obj
+
+
 def _pull_location(state: dict) -> int:
     '''拉取手机上 Termux 定时写入的位置记录，按天写入 data/location/，返回新增条数。
 
-    手机上每 5 分钟追加一行 JSON。兼容 termux-location 的原始格式（latitude/longitude/accuracy/timestamp）
-    和精简格式（lat/lon/acc/t）。文件不存在（还没配手机端）时什么也不做。
+    兼容 termux-location 的原始格式（latitude/longitude/accuracy/timestamp）和精简格式（lat/lon/acc/t），
+    多行和单行都认。文件不存在（还没配手机端）时什么也不做。
     '''
     out = adb('exec-out', 'cat', LOC_PATH, timeout=60)
     if '"lat' not in out and 'latitude' not in out:
         return 0
     last = int(state.get('loc_ms', 0))
     by_day, newest = {}, last
-    for line in out.splitlines():
-        line = line.strip()
-        if not line.startswith('{'):
-            continue
-        try:
-            r = json.loads(line)
-        except ValueError:
+    for r in _objects(out):
+        if not isinstance(r, dict):
             continue
         t = _ms(r.get('t') or r.get('timestamp'))
         lat = r.get('lat', r.get('latitude'))
