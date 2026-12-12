@@ -83,14 +83,33 @@ def _arp() -> list:
     return re.findall(r'(\d+\.\d+\.\d+\.\d+)\s+[0-9a-f-]{17}\s+', out)
 
 
+def _local_nets() -> list:
+    '''本机当前所在网段（形如 10.195.0.），取默认路由那张网卡。'''
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('223.5.5.5', 80))
+        ip = s.getsockname()[0]
+    except OSError:
+        return []
+    finally:
+        s.close()
+    return [ip.rsplit('.', 1)[0] + '.'] if '.' in ip else []
+
+
 def _candidates(last_ip: str) -> list:
+    '''要扫的主机：上次的地址，加上当前和上次网段里 ARP 表上的主机。
+
+    手机开热点时电脑连的是手机，手机自己就是网关（也出现在 ARP 里），所以按当前网段找，
+    而不是按上次的网段找：换了网络（电脑改连手机热点）后，上次的网段整个都不存在了。
+    '''
     ips = [last_ip] if last_ip else []
-    if last_ip:
-        net = last_ip.rsplit('.', 1)[0] + '.'
-        for ip in _arp():
-            if ip.startswith(net) and ip not in ips and not ip.endswith(('.1', '.255')):
-                ips.append(ip)
-    return ips
+    nets = set(_local_nets())
+    if '.' in last_ip:
+        nets.add(last_ip.rsplit('.', 1)[0] + '.')
+    for ip in _arp():
+        if ip not in ips and not ip.endswith('.255') and any(ip.startswith(n) for n in nets):
+            ips.append(ip)
+    return ips[:40]
 
 
 def reconnect(state: dict, force=False) -> str:
@@ -99,14 +118,17 @@ def reconnect(state: dict, force=False) -> str:
     if last and 'connected to' in adb('connect', last, timeout=15):
         if connected():
             return connected()
-    # 手机不在本网段时（没连热点）整段扫描是白扫，直接放弃；手动同步可以 force 跳过这个判断
-    if last_ip and not force and last_ip not in _arp():
-        return ''
+    # mDNS 先试：电脑和手机换了网络时上次的地址整个失效，这时只有 mDNS 还能找回来
     for m in re.finditer(r'_adb-tls-connect\._tcp\.?\s+(\d+\.\d+\.\d+\.\d+:\d+)', adb('mdns', 'services', timeout=15)):
         adb('connect', m.group(1), timeout=15)
         if connected():
             return connected()
-    for ip in _candidates(last_ip):
+    # 局域网里除了上次的地址一个别的设备都没有时，多半是没连热点，整段扫描白扫；
+    # 手动同步可以 force 跳过这个判断
+    cands = _candidates(last_ip)
+    if not force and not any(ip != last_ip for ip in cands):
+        return ''
+    for ip in cands:
         with ThreadPoolExecutor(max_workers=400) as ex:
             ports = [p for p, ok in zip(range(30000, 50001), ex.map(lambda p: _open(ip, p), range(30000, 50001))) if ok]
         for p in ports:
