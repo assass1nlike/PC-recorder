@@ -12,6 +12,10 @@
 
 立即同步一次：python collectors/phone.py（也可以 python collectors/phone.py --force，跳过 ARP 检查强制扫描）。
 后台采集器每 15 分钟自动同步一次；两者互斥，不会重复写事件。
+
+位置：如果手机上按 collectors/phone_location.sh 的方式在记录位置，每次同步会顺带拉取那段记录，
+按天写入 data/location/（src 为 phone），与电脑自己的定位（src 为 pc）放在一起。
+
 配置：config.toml [phone] adb = adb.exe 路径；留空则在 PATH 里找，找不到则跳过本采集器。
 '''
 import json
@@ -173,7 +177,7 @@ def sample(force=False) -> dict:
 
 def _sync(force=False) -> dict:
     state = read_state('phone')
-    info = {'addr': '', 'new': 0, 'first': '', 'last': '', 'synced_at': state.get('synced_at', 0)}
+    info = {'addr': '', 'new': 0, 'first': '', 'last': '', 'loc': 0, 'synced_at': state.get('synced_at', 0)}
     addr = connected() or reconnect(state, force)
     if not addr:
         return info
@@ -181,6 +185,9 @@ def _sync(force=False) -> dict:
         state['addr'] = addr
         write_state('phone', state)
     info['addr'] = addr
+    info['loc'] = n_loc = _pull_location(state)  # 手机端的位置记录，文件不存在时为 0
+    if n_loc:  # 位置已经写进 data/location/，偏移立即落盘：后面取 usagestats 失败也不会重复拉同一批
+        write_state('phone', state)
     t_sync = time.time()
     adb('shell', 'dumpsys', 'usagestats', 'flush')
     dump = adb('shell', 'dumpsys', '-t', '200', 'usagestats', 'file', '0', 'daily', timeout=300)
@@ -206,6 +213,63 @@ def _fmt(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).strftime('%m-%d %H:%M')
 
 
+LOC_PATH = '/sdcard/Download/pc-recorder/location.jsonl'
+
+
+def _ms(v):
+    '''时间戳统一成毫秒：数字原样，ISO 字符串解析。'''
+    if isinstance(v, (int, float)):
+        return int(v if v > 1e11 else v * 1000)  # 秒和毫秒都认
+    if isinstance(v, str) and v:
+        try:
+            return int(datetime.fromisoformat(v.replace('Z', '+00:00')).timestamp() * 1000)
+        except ValueError:
+            return 0
+    return 0
+
+
+def _pull_location(state: dict) -> int:
+    '''拉取手机上 Termux 定时写入的位置记录，按天写入 data/location/，返回新增条数。
+
+    手机上每 5 分钟追加一行 JSON。兼容 termux-location 的原始格式（latitude/longitude/accuracy/timestamp）
+    和精简格式（lat/lon/acc/t）。文件不存在（还没配手机端）时什么也不做。
+    '''
+    out = adb('exec-out', 'cat', LOC_PATH, timeout=60)
+    if '"lat' not in out and 'latitude' not in out:
+        return 0
+    last = int(state.get('loc_ms', 0))
+    by_day, newest = {}, last
+    for line in out.splitlines():
+        line = line.strip()
+        if not line.startswith('{'):
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        t = _ms(r.get('t') or r.get('timestamp'))
+        lat = r.get('lat', r.get('latitude'))
+        lon = r.get('lon', r.get('longitude'))
+        if not t or t <= last or lat is None or lon is None:
+            continue
+        acc = r.get('acc', r.get('accuracy'))
+        rec = {'src': 'phone', 'lat': round(float(lat), 5), 'lon': round(float(lon), 5),
+               'acc': round(float(acc)) if acc is not None else None,
+               'provider': r.get('p') or r.get('provider') or ''}
+        dt = datetime.fromtimestamp(t / 1000, timezone.utc).astimezone()
+        by_day.setdefault(f'{dt:%Y-%m-%d}', []).append(
+            json.dumps(_clean({'ts': dt.isoformat(timespec='milliseconds'), **rec}), ensure_ascii=False) + '\n')
+        newest = max(newest, t)
+    if not by_day:
+        return 0
+    with _lock:
+        for day, lines in by_day.items():
+            with open(day_dir('location') / f'{day}.jsonl', 'a', encoding='utf-8') as f:
+                f.writelines(lines)
+    state['loc_ms'] = newest
+    return sum(len(v) for v in by_day.values())
+
+
 def run() -> None:
     loop_every(INTERVAL, sample, 'phone')
 
@@ -226,3 +290,5 @@ if __name__ == '__main__':
         print(f"新增 {r['new']} 条事件：{r['first']} ~ {r['last']}")
     else:
         print('没有新事件，已经是最新的了。')
+    if r['loc']:
+        print(f"新增 {r['loc']} 条位置记录。")
