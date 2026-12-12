@@ -13,6 +13,6 @@ DIR=/sdcard/Download/pc-recorder
 mkdir -p "$DIR"
 
 while true; do
-  termux-location -p network -r last 2>/dev/null >> "$DIR/location.jsonl"
+  termux-location -p network 2>/dev/null >> "$DIR/location.jsonl"
   sleep 300
 done
