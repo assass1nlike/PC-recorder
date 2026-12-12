@@ -16,6 +16,11 @@
 位置：如果手机上按 collectors/phone_location.sh 的方式在记录位置，每次同步会顺带拉取那段记录，
 按天写入 data/location/（src 为 phone），与电脑自己的定位（src 为 pc）放在一起。
 
+短信与通话：每次同步以 Termux 应用自己的身份执行 termux-sms-list / termux-call-log，读写进
+data/sms/ 与 data/calls/。手机上不用常驻任何脚本，也没法常驻：短信和通话记录只有 Termux:API
+能读，必须由它发起。前提是 Termux:API 已授予「短信」和「通话记录」权限，且手机装的是
+可调试的 Termux（GitHub 的 debug 版 APK），否则 adb run-as 进不去它的身份。
+
 配置：config.toml [phone] adb = adb.exe 路径；留空则在 PATH 里找，找不到则跳过本采集器。
 '''
 import json
@@ -177,7 +182,8 @@ def sample(force=False) -> dict:
 
 def _sync(force=False) -> dict:
     state = read_state('phone')
-    info = {'addr': '', 'new': 0, 'first': '', 'last': '', 'loc': 0, 'synced_at': state.get('synced_at', 0)}
+    info = {'addr': '', 'new': 0, 'first': '', 'last': '', 'loc': 0, 'sms': 0, 'calls': 0,
+            'synced_at': state.get('synced_at', 0)}
     addr = connected() or reconnect(state, force)
     if not addr:
         return info
@@ -188,6 +194,9 @@ def _sync(force=False) -> dict:
     info['loc'] = n_loc = _pull_location(state)  # 手机端的位置记录，文件不存在时为 0
     if n_loc:  # 位置已经写进 data/location/，偏移立即落盘：后面取 usagestats 失败也不会重复拉同一批
         write_state('phone', state)
+    info['sms'] = _pull_sms(state)
+    info['calls'] = _pull_calls(state)
+    write_state('phone', state)  # 短信和通话的偏移同样先落盘
     t_sync = time.time()
     adb('shell', 'dumpsys', 'usagestats', 'flush')
     dump = adb('shell', 'dumpsys', '-t', '200', 'usagestats', 'file', '0', 'daily', timeout=300)
@@ -284,6 +293,108 @@ def _pull_location(state: dict) -> int:
     return sum(len(v) for v in by_day.values())
 
 
+SMS_BIN = '/data/data/com.termux/files/usr/bin/termux-sms-list'
+CALL_BIN = '/data/data/com.termux/files/usr/bin/termux-call-log'
+SMS_DIR = {'inbox': 'in', 'sent': 'out'}
+CALL_DIR = {'incoming': 'in', 'outgoing': 'out', 'missed': 'missed', 'rejected': 'rejected',
+            'blocked': 'blocked', 'voicemail': 'voicemail'}
+
+
+def _termux(cmd: str, *args, timeout=180) -> str:
+    '''以 Termux 应用自己的身份执行它的命令。
+
+    termux-sms-list 要靠 Termux:API 读系统数据库，只有 com.termux 这个应用能发起（它和 Termux:API
+    共用 uid，靠广播加同一个私有目录里的 socket 通信）。GitHub 的 debug 版 APK 允许调试，所以
+    adb run-as 可以换成它的身份直接执行，手机上不用常驻轮询脚本。
+
+    失败时 adb 会把 run-as 的报错和 API 返回的 error 混在输出里，调用方按「没解析出记录」判断。
+    '''
+    return adb('exec-out', 'run-as', 'com.termux', cmd, *args, timeout=timeout)
+
+
+def _note(kind: str, state: dict, msg: str) -> None:
+    '''记下 Termux 端的失败；同一个错误只记一次，免得每 15 分钟往 errors 里刷一遍。'''
+    msg = ' '.join(str(msg).split())[:300]
+    if state.get(kind + '_err') != msg:
+        state[kind + '_err'] = msg
+        append_jsonl('errors', {'collector': 'phone', 'kind': kind, 'error': msg})
+
+
+def _write_day(kind: str, items: list) -> int:
+    '''items 是 (毫秒时间戳, 记录) 的列表，按本地日期分文件追加，返回写入条数。'''
+    by_day = {}
+    for t, rec in items:
+        dt = datetime.fromtimestamp(t / 1000, timezone.utc).astimezone()
+        by_day.setdefault(f'{dt:%Y-%m-%d}', []).append(
+            json.dumps(_clean({'ts': dt.isoformat(timespec='milliseconds'), **rec}), ensure_ascii=False) + '\n')
+    if not by_day:
+        return 0
+    with _lock:
+        for day, lines in by_day.items():
+            with open(day_dir(kind) / f'{day}.jsonl', 'a', encoding='utf-8') as f:
+                f.writelines(lines)
+    return sum(len(v) for v in by_day.values())
+
+
+def _pull_sms(state: dict) -> int:
+    '''拉取短信，按天写入 data/sms/。短信自带递增的 _id，只取比上次大的，自然就不会重复。'''
+    out = _termux(SMS_BIN, '-d', '-l', '300')
+    rows = [r for r in _objects(out) if isinstance(r, dict) and r.get('_id') is not None]
+    if not rows:
+        _note('sms', state, out)
+        return 0
+    last = int(state.get('sms_id', 0))
+    items, newest = [], last
+    for r in sorted(rows, key=lambda r: int(r['_id'])):
+        i = int(r['_id'])
+        if i <= last:
+            continue
+        newest = i
+        t = _ms(r.get('date'))
+        if not t:
+            continue
+        items.append((t, {'dir': SMS_DIR.get(r.get('type') or '', r.get('type') or ''),
+                          'number': str(r.get('number') or '')[:40],
+                          'body': r.get('body') or '',
+                          'read': bool(r.get('read')),
+                          'id': i}))
+    n = _write_day('sms', items)
+    state['sms_id'] = newest
+    state.pop('sms_err', None)
+    return n
+
+
+def _pull_calls(state: dict) -> int:
+    '''拉取通话记录，按天写入 data/calls/。
+
+    termux-call-log 不给记录 id，只能用「时间+方向+号码+时长」当指纹去重，保留最近 500 条。
+    '''
+    out = _termux(CALL_BIN, '-l', '300')
+    rows = [r for r in _objects(out) if isinstance(r, dict) and r.get('date') is not None]
+    if not rows:
+        _note('calls', state, out)
+        return 0
+    seen = list(state.get('calls_seen') or [])
+    marks = set(seen)
+    items = []
+    for r in rows:
+        t = _ms(r.get('date'))
+        if not t:
+            continue
+        rec = {'dir': CALL_DIR.get(r.get('type') or '', r.get('type') or ''),
+               'number': str(r.get('number') or '')[:40], 'sec': int(r.get('duration') or 0)}
+        h = f"{t}|{rec['dir']}|{rec['number']}|{rec['sec']}"
+        if h in marks:
+            continue
+        marks.add(h)
+        seen.append(h)
+        items.append((t, rec))
+    n = _write_day('calls', items)
+    state['calls_seen'] = seen[-500:]
+    state.pop('calls_err', None)
+    return n
+
+
 def run() -> None:
     loop_every(INTERVAL, sample, 'phone')
 
@@ -306,3 +417,7 @@ if __name__ == '__main__':
         print('没有新事件，已经是最新的了。')
     if r['loc']:
         print(f"新增 {r['loc']} 条位置记录。")
+    if r['sms']:
+        print(f"新增 {r['sms']} 条短信。")
+    if r['calls']:
+        print(f"新增 {r['calls']} 条通话记录。")

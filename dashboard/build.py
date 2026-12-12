@@ -188,6 +188,40 @@ def recent_files(day):
     return out[-100:]
 
 
+# ==== 短信与通话 ====
+SMS_TAG = {'in': '收短信', 'out': '发短信'}
+CALL_TAG = {'in': '来电', 'out': '去电', 'missed': '未接', 'rejected': '拒接', 'blocked': '拦截',
+            'voicemail': '语音信箱'}
+
+
+def messages(day, day0):
+    '''当天的短信和通话记录，按时间合成一条流。通话的正文写时长，短信写内容。'''
+    out = []
+    for r in sg.load('sms', day):
+        try:
+            m = minute_of(day0, sg.to_ts(r['ts']))
+        except (KeyError, ValueError):
+            continue
+        if not 0 <= m <= 1440:
+            continue
+        out.append({'m': m, 'tag': SMS_TAG.get(r.get('dir'), '短信'),
+                    'text': ((r.get('number') or '')[:20] + '  ' + (r.get('body') or '').replace('\n', ' ')).strip()[:300]})
+    for r in sg.load('calls', day):
+        try:
+            m = minute_of(day0, sg.to_ts(r['ts']))
+        except (KeyError, ValueError):
+            continue
+        if not 0 <= m <= 1440:
+            continue
+        sec = int(r.get('sec') or 0)
+        out.append({'m': m, 'tag': CALL_TAG.get(r.get('dir'), '通话'),
+                    'text': (r.get('number') or '')[:20] + (f'  {sec // 60} 分 {sec % 60} 秒' if sec else '')})
+    out.sort(key=lambda x: x['m'])
+    for x in out:
+        x['t'] = hhmm(x.pop('m'))
+    return out[-300:] or None
+
+
 # ==== 音频播放 ====
 def audio_tracks(day):
     '''按曲目去重（连续同名只留首条），用相邻曲目切换时间差估算每首听了多久。'''
@@ -419,6 +453,7 @@ def build(day):
         'audio': audio_tracks(day),
         'screen': screen(day, day0),
         'location': location(day, day0),
+        'msgs': messages(day, day0),
     }
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / (day + '.js')).write_text('window.DAY = ' + json.dumps(D, ensure_ascii=False, separators=(',', ':')) + ';\n',

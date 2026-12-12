@@ -52,6 +52,8 @@ function render(D) {
   timeline(D);
   phone(D);
   locationView(D);
+  $('msg-card').hidden = !(D.msgs && D.msgs.length);
+  feed('feed-msg', D.msgs || [], (x) => x.tag, (x) => x.text);
   screen(D);
   totals(D);
   lanes(D);
