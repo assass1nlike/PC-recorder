@@ -47,7 +47,7 @@
 - `location`：每 5 分钟一条位置，`src` 区分来源。
   - `pc`：Windows 定位服务给出的经纬度和精度（没有 GPS，靠 WiFi 和 IP 推算，通常几百米），加上当前 WiFi 的 SSID 和 BSSID；取不到坐标时只记 SSID。
   - `phone`：手机的定位，由 `phone` 采集器在每次同步时从手机拉取（见下），15 分钟一批。
-- `sms`：短信，含收发方向、号码、全文、已读状态和系统里的 `_id`。`calls`：通话记录，含方向、号码、时长。两者都由 `phone` 采集器在每次同步时拉取，首次回填最近 300 条，之后按 `_id` / 指纹去重。手机上没法放常驻脚本，因为短信和通话记录只有 Termux:API 能读，所以采集器用 `adb run-as` 以 Termux 应用的身份执行 `termux-sms-list` / `termux-call-log`；这要求手机装的是可调试的 Termux（GitHub 发布页带 `debug` 的 APK），并在 Termux:API 里授予「短信」和「通话记录」权限。
+- `sms`：短信，含收发方向、号码、全文、已读状态和系统里的 `_id`。`calls`：通话记录，含方向、对方（通讯录名与号码）、时长和卡槽。两者都由 `phone` 采集器在每次同步时拉取，首次回填最近 300 条，之后按 `_id` / 指纹去重。手机上没法放常驻脚本，因为短信和通话记录只有 Termux:API 能读，所以采集器用 `adb run-as` 以 Termux 应用的身份执行 `termux-sms-list` / `termux-call-log`；这要求手机装的是可调试的 Termux（GitHub 发布页带 `debug` 的 APK），并在 Termux:API 里授予「短信」和「通话记录」权限。
 - `phone`：Android 手机的逐条使用事件（应用进入/离开前台、亮熄屏、解锁、通知），通过 adb 无线调试每 15 分钟拉取，按事件发生日期分文件。手机需开启无线调试并先 `adb pair` 配对一次；手机上只保留约 10 天的事件，间隔内连上一次即可补齐。想连上热点后立刻同步而不等轮询：`python collectors/phone.py`（加 `--force` 跳过 ARP 检查强制扫描端口）；它与后台采集器互斥，不会重复写事件。手机位置记录需要在手机上按 `collectors/phone_location.sh` 用 Termux 跑一个循环，把 `termux-location` 的结果每 5 分钟追加到 `/sdcard/Download/pc-recorder/location.jsonl`，同步时一并拉走。
 - `screen`：屏幕内容变化时截屏（锁屏、隐私窗口、`[screen] exclude` 中的应用除外），用 Windows 自带 OCR 识别文字，记录全部文字行及位置、新出现的行、上一屏的停留时长和其中有键鼠操作的时长。截图存 `data/screens/日期/小时/`，每小时打包上传，上传满 7 天后本地删除。
 - 脱敏：会话文件复制和上传前会把常见格式的密钥（`hf_`、`sk-`、`ghp_` 等）替换成定长的 `前3位 + ***`。源文件里仍是明文。

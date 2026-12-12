@@ -61,10 +61,14 @@ def adb(*args, timeout=60) -> str:
 
 
 def connected() -> str:
-    '''返回已连接的无线设备地址（ip:port），没有则返回空串。'''
+    '''返回已连上的设备（ip:端口，或 mDNS 自动连接时的服务名），没有则返回空串。
+
+    adb 的 mDNS 自动发现会把无线调试的手机连成「adb-<序列号>._adb-tls-connect._tcp」这样的名字，
+    不带端口号，所以不能只认 ip:端口。
+    '''
     for line in adb('devices').splitlines()[1:]:
         parts = line.split()
-        if len(parts) >= 2 and parts[1] == 'device' and ':' in parts[0]:
+        if len(parts) >= 2 and parts[1] == 'device':
             return parts[0]
     return ''
 
@@ -278,6 +282,24 @@ def _objects(text: str):
         yield obj
 
 
+def _array(text: str):
+    '''把 Termux:API 的输出解析成列表，返回 (是否解析成功, 列表)。
+
+    API 正常时输出一个 JSON 数组，没有记录就是 []；权限没给或 run-as 失败时输出里混着报错，
+    找不到数组。用这个把「查到了但没有数据」和「没查成」分开，前者不该记成错误。
+    '''
+    i = text.find('[')
+    while i >= 0:
+        try:
+            v, _ = json.JSONDecoder().raw_decode(text, i)
+            if isinstance(v, list):
+                return True, v
+        except ValueError:
+            pass
+        i = text.find('[', i + 1)
+    return False, []
+
+
 def _pull_location(state: dict) -> int:
     '''拉取手机上 Termux 定时写入的位置记录，按天写入 data/location/，返回新增条数。
 
@@ -361,10 +383,11 @@ def _write_day(kind: str, items: list) -> int:
 def _pull_sms(state: dict) -> int:
     '''拉取短信，按天写入 data/sms/。短信自带递增的 _id，只取比上次大的，自然就不会重复。'''
     out = _termux(SMS_BIN, '-d', '-l', '300')
-    rows = [r for r in _objects(out) if isinstance(r, dict) and r.get('_id') is not None]
-    if not rows:
+    ok, rows = _array(out)
+    if not ok:
         _note('sms', state, out)
         return 0
+    rows = [r for r in rows if isinstance(r, dict) and r.get('_id') is not None]
     last = int(state.get('sms_id', 0))
     items, newest = [], last
     for r in sorted(rows, key=lambda r: int(r['_id'])):
@@ -386,16 +409,33 @@ def _pull_sms(state: dict) -> int:
     return n
 
 
+def _secs(v) -> int:
+    '''通话时长统一成秒。termux-call-log 给的是 mm:ss 或 hh:mm:ss 的字符串，也兼容纯数字。'''
+    if isinstance(v, (int, float)):
+        return int(v)
+    parts = [p for p in str(v or '').split(':') if p.strip()]
+    if not parts:
+        return 0
+    try:
+        n = 0
+        for p in parts:
+            n = n * 60 + int(p)
+        return n
+    except ValueError:
+        return 0
+
+
 def _pull_calls(state: dict) -> int:
     '''拉取通话记录，按天写入 data/calls/。
 
     termux-call-log 不给记录 id，只能用「时间+方向+号码+时长」当指纹去重，保留最近 500 条。
     '''
     out = _termux(CALL_BIN, '-l', '300')
-    rows = [r for r in _objects(out) if isinstance(r, dict) and r.get('date') is not None]
-    if not rows:
+    ok, rows = _array(out)
+    if not ok:
         _note('calls', state, out)
         return 0
+    rows = [r for r in rows if isinstance(r, dict) and r.get('date') is not None]
     seen = list(state.get('calls_seen') or [])
     marks = set(seen)
     items = []
@@ -403,8 +443,12 @@ def _pull_calls(state: dict) -> int:
         t = _ms(r.get('date'))
         if not t:
             continue
-        rec = {'dir': CALL_DIR.get(r.get('type') or '', r.get('type') or ''),
-               'number': str(r.get('number') or '')[:40], 'sec': int(r.get('duration') or 0)}
+        typ = str(r.get('type') or '').lower()
+        rec = {'dir': CALL_DIR.get(typ, typ),
+               'name': str(r.get('name') or '')[:40],
+               'number': str(r.get('phone_number') or '')[:40],
+               'sec': _secs(r.get('duration')),
+               'sim': str(r.get('sim_id') or '')}
         h = f"{t}|{rec['dir']}|{rec['number']}|{rec['sec']}"
         if h in marks:
             continue
