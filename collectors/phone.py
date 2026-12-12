@@ -216,7 +216,7 @@ def sample(force=False) -> dict:
 def _sync(force=False) -> dict:
     state = read_state('phone')
     info = {'addr': '', 'new': 0, 'first': '', 'last': '', 'loc': 0, 'sms': 0, 'calls': 0,
-            'media': 0, 'calendar': 0, 'state': 0, 'synced_at': state.get('synced_at', 0)}
+            'media': 0, 'calendar': 0, 'state': 0, 'contacts': 0, 'synced_at': state.get('synced_at', 0)}
     addr = connected() or reconnect(state, force)
     if not addr:
         return info
@@ -231,6 +231,7 @@ def _sync(force=False) -> dict:
     info['calls'] = _pull_calls(state)
     info['media'] = _pull_media(state)
     info['calendar'] = _pull_calendar(state)
+    info['contacts'] = _pull_contacts(state)
     info['state'] = _pull_state(state)
     write_state('phone', state)  # 各项偏移先落盘，后面取 usagestats 失败也不会重复拉
     t_sync = time.time()
@@ -526,6 +527,36 @@ def _pull_calendar(state: dict) -> int:
     return n
 
 
+CONTACT_BIN = '/data/data/com.termux/files/usr/bin/termux-contact-list'
+
+
+def _pull_contacts(state: dict) -> int:
+    '''通讯录的变化：新增和删掉的联系人都记一条，没变就不写。
+
+    全量拉取很小（几十到几百条），和上次的名单比 -> 出增删。存的是姓名和号码，
+    用来把通话记录里那些 UNKNOWN_CALLER 对回真实的人。
+    '''
+    out = _termux(CONTACT_BIN, timeout=120)
+    ok, rows = _array(out)
+    if not ok:
+        _note('contacts', state, out)
+        return 0
+    now = {f"{r.get('name') or ''}|{r.get('number') or ''}" for r in rows if isinstance(r, dict)}
+    old = set(state.get('contacts') or [])
+    items = []
+    t = int(time.time()) * 1000
+    for h in sorted(now - old):
+        name, _, num = h.partition('|')
+        items.append((t, {'name': name, 'number': num}))
+    for h in sorted(old - now):
+        name, _, num = h.partition('|')
+        items.append((t, {'name': name, 'number': num, 'deleted': True}))
+    n = _write_day('contacts', items)
+    state['contacts'] = sorted(now)
+    state.pop('contacts_err', None)
+    return n
+
+
 def _pull_state(state: dict) -> int:
     '''每次同步记一条快照：电量、是否在充电、连的 WiFi 和信号强度。
 
@@ -577,5 +608,7 @@ if __name__ == '__main__':
         print(f"新增 {r['media']} 张照片记录。")
     if r['calendar']:
         print(f"新增 {r['calendar']} 个日历事件。")
+    if r['contacts']:
+        print(f"通讯录变化 {r['contacts']} 条。")
     if r['state']:
         print("记录了一次电量与 WiFi 状态。")

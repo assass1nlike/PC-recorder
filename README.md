@@ -51,6 +51,7 @@
 - `media`：手机相册里新增的照片，记加入时间、路径和所在目录（截图、微信保存、相机等）。系统的 MediaStore 没填照片的 GPS 字段，读 EXIF 要拉原图，所以位置仍只靠 `location` 那条链路。
 - `calendar`：手机日历事件，含标题、起止时间、是否全天、地点，按开始时间归日；未来的日程也会出现。
 - `phone_state`：每次同步一条手机状态快照，含电量、充电状态、当前连的 WiFi 名和信号强度。
+- `contacts`：手机通讯录的变化。每次同步拉全量名单和上次比对，只记新增和删除的联系人（姓名 + 号码），没变就不写。
 - `bills`：支付宝和微信支付的账单。手机上没有能直接读的接口，所以用导出的 csv：把账单文件放进项目根目录的 `imports/`，运行 `python collectors/bills.py`，按订单号去重后写进 `data/bills/`，文件移到 `imports/done/`。两种账单的列名不同，按表头关键字找列。
 - `phone`：Android 手机的逐条使用事件（应用进入/离开前台、亮熄屏、解锁、通知），通过 adb 无线调试每 15 分钟拉取，按事件发生日期分文件。手机需开启无线调试并先 `adb pair` 配对一次；手机上只保留约 10 天的事件，间隔内连上一次即可补齐。想连上热点后立刻同步而不等轮询：`python collectors/phone.py`（加 `--force` 跳过 ARP 检查强制扫描端口）；它与后台采集器互斥，不会重复写事件。手机位置记录需要在手机上按 `collectors/phone_location.sh` 用 Termux 跑一个循环，把 `termux-location` 的结果每 5 分钟追加到 `/sdcard/Download/pc-recorder/location.jsonl`，同步时一并拉走。
 - `screen`：屏幕内容变化时截屏（锁屏、隐私窗口、`[screen] exclude` 中的应用除外），用 Windows 自带 OCR 识别文字，记录全部文字行及位置、新出现的行、上一屏的停留时长和其中有键鼠操作的时长。截图存 `data/screens/日期/小时/`，每小时打包上传，上传满 7 天后本地删除。
