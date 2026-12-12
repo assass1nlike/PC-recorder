@@ -4,6 +4,7 @@
 时间统一换成当天 0 点起的分钟数（可带小数）。生成的文件含隐私内容，已加入 .gitignore。
 '''
 import json
+import math
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -175,18 +176,6 @@ def power_events(day, day0):
     return out
 
 
-# ==== Shell 历史 ====
-def shell_history(day):
-    out = []
-    for r in sg.load('shell', day):
-        line = r.get('line') or r.get('command') or ''
-        if line:
-            out.append({'t': (r.get('ts') or '')[:16].replace('T', ' ')[11:16],
-                        'src': r.get('source', 'shell'),
-                        'cmd': line[:300]})
-    return out[-200:]
-
-
 # ==== 最近打开的文件 ====
 def recent_files(day):
     seen = set()
@@ -255,6 +244,69 @@ def screen(day, day0):
                     'text': sg.screen_text([f]) if not f.get('excluded') else '',
                     'img': img[len('screens/'):] if img and (ROOT / 'data' / img).exists() else ''})
     return out
+
+
+# ==== 位置 ====
+EARTH_R = 6371000.0
+
+
+def _dist(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * EARTH_R * math.asin(math.sqrt(h))
+
+
+def _places(pts, gap=15.0):
+    '''按距离把当天的点聚成地点，并估算每处停留了多久。
+
+    判定同一地点的容差取两点定位精度的较小值，限制在 150 到 500 米：电脑靠 WiFi 反查，
+    实测精度在 400 米左右，容差再小同一个房间也会被拆成好几处。
+    停留时长按“每个点持续到下一个点”累加，间隔超过 gap 分钟按 gap 算（中间可能没有采样）。
+    '''
+    cs, idx = [], []
+    for p in pts:
+        for i, c in enumerate(cs):
+            tol = min(max(150.0, min(p['acc'] or 0, c['acc'] or 0)), 500.0)
+            if _dist(p['lat'], p['lon'], c['slat'] / c['n'], c['slon'] / c['n']) <= tol:
+                c['slat'] += p['lat']
+                c['slon'] += p['lon']
+                c['n'] += 1
+                c['e'] = p['m']
+                if not c['ssid'] and p['ssid']:
+                    c['ssid'] = p['ssid']
+                idx.append(i)
+                break
+        else:
+            cs.append({'slat': p['lat'], 'slon': p['lon'], 'n': 1, 'acc': p['acc'], 'ssid': p['ssid'],
+                       's': p['m'], 'e': p['m'], 'sec': 0.0})
+            idx.append(len(cs) - 1)
+    for k, p in enumerate(pts):
+        nxt = pts[k + 1]['m'] if k + 1 < len(pts) else p['m'] + gap
+        cs[idx[k]]['sec'] += max(0.0, min(nxt - p['m'], gap)) * 60
+    out = [{'lat': round(c['slat'] / c['n'], 5), 'lon': round(c['slon'] / c['n'], 5), 'n': c['n'],
+            'min': round(c['sec'] / 60, 1), 'ssid': c['ssid'], 's': round(c['s'], 1), 'e': round(c['e'], 1)}
+           for c in cs]
+    out.sort(key=lambda x: -x['min'])
+    return out
+
+
+def location(day, day0):
+    '''当天的位置散点和聚类出的地点。电脑和手机各一条采集链路，src 为 0 表示电脑。'''
+    pts = []
+    for r in sg.load('location', day):
+        lat, lon = r.get('lat'), r.get('lon')
+        if lat is None or lon is None:
+            continue
+        m = minute_of(day0, sg.to_ts(r['ts']))
+        if not 0 <= m <= 1440:
+            continue
+        pts.append({'m': m, 'lat': lat, 'lon': lon, 'acc': r.get('acc') or 0,
+                    'src': 1 if r.get('src') == 'phone' else 0, 'ssid': (r.get('ssid') or '')[:24]})
+    if not pts:
+        return None
+    pts.sort(key=lambda p: p['m'])
+    return {'pts': pts, 'places': _places(pts)}
 
 
 # ==== Garmin 健康数据 ====
@@ -362,11 +414,11 @@ def build(day):
         'mouse_cells': mouse_cells,
         'mouse_range': [mx0, my0, mx1, my1, mstep],
         'power': power_events(day, day0),
-        'shell': shell_history(day),
         'recent_files': recent_files(day),
         'garmin': garmin(day),
         'audio': audio_tracks(day),
         'screen': screen(day, day0),
+        'location': location(day, day0),
     }
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / (day + '.js')).write_text('window.DAY = ' + json.dumps(D, ensure_ascii=False, separators=(',', ':')) + ';\n',

@@ -51,6 +51,7 @@ function render(D) {
   stats(D);
   timeline(D);
   phone(D);
+  locationView(D);
   screen(D);
   totals(D);
   lanes(D);
@@ -66,7 +67,6 @@ function render(D) {
   feed('feed-wx', D.wxview, () => '点开', (w) => w.name);
   feed('feed-wxmsg', D.wx_msgs || [], (w) => w.conv ? w.conv.slice(0, 12) : '', (w) => w.text);
   feed('feed-clip', D.clipboard, (c) => c.kind, (c) => c.text);
-  feed('feed-shell', D.shell || [], (s) => s.src, (s) => s.cmd);
   feed('feed-recent', D.recent_files || [], () => '', (f) => f.name);
   audioFeed(D.audio || []);
 }
@@ -214,6 +214,86 @@ function phone(D) {
   const sc = h('div', 'scroll'); sc.appendChild(svg);
   box.append(lg, sc);
   barList('phone-apps', P.mins.slice(0, 10), color);
+}
+
+/* ==== 位置：当天的散点与地点 ==== */
+const SRC_COLOR = ['#3b6cf6', '#2fa36b'];  // 0 电脑，1 手机
+const SRC_NAME = ['电脑', '手机'];
+
+function locationView(D) {
+  const L = D.location;
+  if (!L || !L.pts.length) { $('loc-card').hidden = true; return; }
+  const box = $('loc');
+  const pts = L.pts;
+  const nPc = pts.filter((p) => p.src === 0).length;
+  const nPh = pts.length - nPc;
+  // 等距圆柱投影：经度乘上中心纬度的余弦，保证两轴单位一致
+  const lat0 = sum(pts.map((p) => p.lat)) / pts.length;
+  const kx = Math.cos(lat0 * Math.PI / 180);
+  const ux = (p) => p.lon * kx, uy = (p) => -p.lat;
+  const xs = pts.map(ux), ys = pts.map(uy);
+  const cx = (Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2;
+  const cy = (Math.min.apply(null, ys) + Math.max.apply(null, ys)) / 2;
+  // 投影单位是纬度度数，1 度约 111.3 公里；范围太小时给个下限，免得一个点被放大到整屏
+  const minSpan = 600 / 111320;
+  const sx = Math.max(Math.max.apply(null, xs) - Math.min.apply(null, xs), minSpan);
+  const sy = Math.max(Math.max.apply(null, ys) - Math.min.apply(null, ys), minSpan);
+  const W = 1100, H = 340, PAD = 40;
+  const scale = Math.min((W - 2 * PAD) / sx, (H - 2 * PAD) / sy);
+  const px = (v) => W / 2 + (v - cx) * scale;
+  const py = (v) => H / 2 + (v - cy) * scale;
+  const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' });
+  // 按时间连起来的轨迹
+  let d = '';
+  pts.forEach((p, i) => { d += (i ? 'L' : 'M') + px(ux(p)).toFixed(1) + ' ' + py(uy(p)).toFixed(1); });
+  svg.appendChild(el('path', { d, fill: 'none', stroke: 'var(--accent)', 'stroke-opacity': 0.18, 'stroke-width': 1.5 }));
+  // 采样点
+  pts.forEach((p) => {
+    const c = el('circle', { cx: px(ux(p)), cy: py(uy(p)), r: 2.6, fill: SRC_COLOR[p.src], 'fill-opacity': 0.8 });
+    c.appendChild(el('title', {}, hm(p.m) + '  ' + SRC_NAME[p.src] + (p.ssid ? ' · ' + p.ssid : '') +
+      '\n' + p.lat.toFixed(5) + ', ' + p.lon.toFixed(5) + (p.acc ? '  精度 ' + p.acc + ' 米' : '')));
+    svg.appendChild(c);
+  });
+  // 地点名：优先用当时连着的 WiFi 名，否则按停留时长排的序号
+  const nameOf = (p, i) => p.ssid || '地点 ' + (i + 1);
+  // 停留 5 分钟以上的地点，用空心圆圈和名字标出
+  L.places.forEach((p, i) => {
+    if (p.min < 5) return;
+    const x = px(p.lon * kx), y = py(-p.lat);
+    const c = el('circle', { cx: x, cy: y, r: 8, fill: 'none', stroke: 'var(--ink)',
+                             'stroke-width': 1.4, 'stroke-opacity': 0.5 });
+    c.appendChild(el('title', {}, nameOf(p, i) + '  ' + hm(p.s) + '–' + hm(p.e) + '  ' + dur(p.min)));
+    svg.appendChild(c);
+    const right = x < W - 150;  // 靠右边就把名字放到圆环左侧
+    svg.appendChild(el('text', { x: x + (right ? 12 : -12), y: y + 4, 'text-anchor': right ? 'start' : 'end' },
+      nameOf(p, i)));
+  });
+  // 比例尺：取一个能放进 150 像素的整数距离
+  const pxPerM = scale / 111320;
+  let bar = 50;
+  [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000].forEach((t) => { if (t * pxPerM <= 150) bar = t; });
+  const bw = bar * pxPerM;
+  svg.appendChild(el('line', { x1: 16, x2: 16 + bw, y1: H - 20, y2: H - 20, stroke: 'var(--sub)', 'stroke-width': 1.5 }));
+  svg.appendChild(el('text', { x: 16 + bw / 2, y: H - 8, 'text-anchor': 'middle' },
+    bar >= 1000 ? (bar / 1000) + ' 公里' : bar + ' 米'));
+  box.appendChild(h('div', 'legend', '共 ' + pts.length + ' 个位置样本（电脑 ' + nPc + '，手机 ' + nPh + '），' +
+    '聚成 ' + L.places.length + ' 处地点。电脑靠 WiFi 反查、手机靠基站和 WiFi，精度一般在几百米，轨迹只反映大致范围。'));
+  const sc = h('div', 'scroll'); sc.appendChild(svg);
+  box.appendChild(sc);
+  const ul = h('ul', 'feed');
+  L.places.slice(0, 10).forEach((p, i) => {
+    const li = h('li');
+    li.appendChild(h('span', 't', hm(p.s) + '–' + hm(p.e)));
+    li.appendChild(h('span', 'tag', dur(p.min)));
+    const a = h('a', 'tx', nameOf(p, i));
+    a.href = 'https://www.openstreetmap.org/?mlat=' + p.lat + '&mlon=' + p.lon + '#map=17/' + p.lat + '/' + p.lon;
+    a.target = '_blank';
+    a.title = p.lat + ', ' + p.lon + '，' + p.n + ' 个样本，点击在地图中打开';
+    li.appendChild(a);
+    ul.appendChild(li);
+  });
+  if (!L.places.length) box.appendChild(h('p', 'empty', '没有聚出地点'));
+  else box.appendChild(ul);
 }
 
 /* ==== 屏幕内容：每张截图一行 ==== */
