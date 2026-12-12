@@ -195,7 +195,7 @@ CALL_TAG = {'in': '来电', 'out': '去电', 'missed': '未接', 'rejected': '�
 
 
 def messages(day, day0):
-    '''当天的短信和通话记录，按时间合成一条流。通话的正文写时长，短信写内容。'''
+    '''当天的短信和通话记录，按时间合成一条流。通话的正文写对方和时长，短信写号码和内容。'''
     out = []
     for r in sg.load('sms', day):
         try:
@@ -214,11 +214,14 @@ def messages(day, day0):
         if not 0 <= m <= 1440:
             continue
         sec = int(r.get('sec') or 0)
+        num, name = r.get('number') or '', r.get('name') or ''
+        # 通讯录没存的名字 API 会写 UNKNOWN_CALLER，这种就只显示号码
+        who = num if not name or name == 'UNKNOWN_CALLER' else (f'{name} {num}' if num and num != name else name)
         out.append({'m': m, 'tag': CALL_TAG.get(r.get('dir'), '通话'),
-                    'text': (r.get('number') or '')[:20] + (f'  {sec // 60} 分 {sec % 60} 秒' if sec else '')})
+                    'text': (who[:60] + (f'  {sec // 60} 分 {sec % 60} 秒' if sec else '')).strip()})
     out.sort(key=lambda x: x['m'])
     for x in out:
-        x['t'] = hhmm(x.pop('m'))
+        x['t'] = hhmm(day0 + x.pop('m') * 60)
     return out[-300:] or None
 
 
