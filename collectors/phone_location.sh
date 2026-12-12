@@ -13,8 +13,12 @@ DIR=/sdcard/Download/pc-recorder
 mkdir -p "$DIR"
 
 # termux-location 输出多行缩进的 JSON，压成一行再追加，文件才是逐条可读的 jsonl。
+# 它本身不给时间（只有 elapsedMs），所以这里补一个毫秒时间戳，否则电脑端没法按时间归档。
 while true; do
   j=$(termux-location -p network 2>/dev/null | tr -d '\n\r')
-  [ -n "$j" ] && printf '%s\n' "$j" >> "$DIR/location.jsonl"
+  case $j in
+    '{'*)
+      printf '{"t":%s,%s\n' "$(date +%s%3N)" "${j#\{}" >> "$DIR/location.jsonl" ;;
+  esac
   sleep 300
 done

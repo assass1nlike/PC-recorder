@@ -21,6 +21,13 @@ data/sms/ 与 data/calls/。手机上不用常驻任何脚本，也没法常驻�
 能读，必须由它发起。前提是 Termux:API 已授予「短信」和「通话记录」权限，且手机装的是
 可调试的 Termux（GitHub 的 debug 版 APK），否则 adb run-as 进不去它的身份。
 
+相册、日历、电量与 WiFi：同一轮同步里顺带读。
+  data/media/       新增照片，记加入时间、路径和所在目录（相册）
+  data/calendar/    日历事件，含标题、起止、全天、地点，按开始时间归日
+  data/phone_state/ 每次同步一条快照：电量、充电状态、当前 WiFi 的 SSID 与信号强度
+浏览器历史（荣耀浏览器私有目录）、剪贴板（Android 12 起禁止 shell 读取）、通知内容（只有当前
+快照且不留历史）用 adb 拿不到，这三类没接。
+
 配置：config.toml [phone] adb = adb.exe 路径；留空则在 PATH 里找，找不到则跳过本采集器。
 '''
 import json
@@ -209,7 +216,7 @@ def sample(force=False) -> dict:
 def _sync(force=False) -> dict:
     state = read_state('phone')
     info = {'addr': '', 'new': 0, 'first': '', 'last': '', 'loc': 0, 'sms': 0, 'calls': 0,
-            'synced_at': state.get('synced_at', 0)}
+            'media': 0, 'calendar': 0, 'state': 0, 'synced_at': state.get('synced_at', 0)}
     addr = connected() or reconnect(state, force)
     if not addr:
         return info
@@ -222,7 +229,10 @@ def _sync(force=False) -> dict:
         write_state('phone', state)
     info['sms'] = _pull_sms(state)
     info['calls'] = _pull_calls(state)
-    write_state('phone', state)  # 短信和通话的偏移同样先落盘
+    info['media'] = _pull_media(state)
+    info['calendar'] = _pull_calendar(state)
+    info['state'] = _pull_state(state)
+    write_state('phone', state)  # 各项偏移先落盘，后面取 usagestats 失败也不会重复拉
     t_sync = time.time()
     adb('shell', 'dumpsys', 'usagestats', 'flush')
     dump = adb('shell', 'dumpsys', '-t', '200', 'usagestats', 'file', '0', 'daily', timeout=300)
@@ -461,6 +471,82 @@ def _pull_calls(state: dict) -> int:
     return n
 
 
+MEDIA_URI = 'content://media/external/images/media'
+CAL_URI = 'content://com.android.calendar/events'
+
+
+def _pull_media(state: dict) -> int:
+    '''相册里新增的照片：记加入时间、路径和所在目录。
+
+    MediaStore 的 latitude/longitude 字段系统没填（全是 NULL），读 EXIF 要把原图拉下来，代价太大，
+    所以位置仍然只靠定位那条链路；这里记的是「什么时候拍了/存了什么图」这个行为。
+    '''
+    last = int(state.get('media_id', 0))
+    # 用 exec-out 而不是 shell：shell 会把参数里 `--where` 的 > 当成重定向，让查询直接报错
+    out = adb('exec-out', 'content', 'query', '--uri', MEDIA_URI, '--projection', '_id:date_added:_data',
+              '--where', f'_id > {last}', timeout=180)
+    items, newest = [], last
+    for line in out.splitlines():
+        m = re.match(r'Row: \d+ _id=(\d+), date_added=(\d+), _data=(.*)$', line)
+        if not m:
+            continue
+        i, sec, path = int(m.group(1)), int(m.group(2)), m.group(3)
+        if i <= last:
+            continue
+        newest = max(newest, i)
+        parts = path.rsplit('/', 2)
+        items.append((_ms(sec), {'id': i, 'path': path[:300], 'album': parts[-2] if len(parts) > 1 else ''}))
+    n = _write_day('media', items)
+    state['media_id'] = newest
+    return n
+
+
+def _pull_calendar(state: dict) -> int:
+    '''日历事件：标题、起止时间、是否全天、地点。按开始时间归到那天。'''
+    out = adb('shell', 'content', 'query', '--uri', CAL_URI,
+              '--projection', '_id:title:dtstart:dtend:allDay:eventLocation', timeout=120)
+    seen, marks, items = list(state.get('cal_seen') or []), set(state.get('cal_seen') or []), []
+    for line in out.splitlines():
+        if not line.startswith('Row:'):
+            continue
+        try:
+            f = dict(kv.split('=', 1) for kv in re.split(r', (?=\w+=)', line.split(' ', 2)[2]) if '=' in kv)
+            i, s = int(f['_id']), int(f['dtstart'])
+        except (IndexError, KeyError, ValueError):
+            continue
+        h = f'{i}|{s}'
+        if h in marks:
+            continue
+        marks.add(h)
+        seen.append(h)
+        items.append((s, {'id': i, 'title': f.get('title', '')[:120], 'end': int(f.get('dtend') or 0),
+                          'all_day': f.get('allDay') == '1', 'place': f.get('eventLocation', '')[:80]}))
+    n = _write_day('calendar', items)
+    state['cal_seen'] = seen[-3000:]
+    return n
+
+
+def _pull_state(state: dict) -> int:
+    '''每次同步记一条快照：电量、是否在充电、连的 WiFi 和信号强度。
+
+    完整的 WiFi 连接历史在 dumpsys wifi 里，但那份输出有 2.5 MB，每 15 分钟拉一次太重，
+    这里只取 cmd wifi status 的当前状态。
+    '''
+    b = adb('shell', 'dumpsys', 'battery', timeout=30)
+    w = adb('shell', 'cmd', 'wifi', 'status', timeout=30)
+    lev = re.search(r'level: (\d+)', b)
+    st = re.search(r'status: (\d+)', b)
+    ssid = re.search(r'Wifi is connected to "([^"]*)"', w)
+    rssi = re.search(r'RSSI: (-?\d+)', w)
+    rec = {'battery': int(lev.group(1)) if lev else None,
+           'status': int(st.group(1)) if st else None,
+           'ssid': ssid.group(1)[:40] if ssid else '',
+           'rssi': int(rssi.group(1)) if rssi else None}
+    if rec['battery'] is None and not rec['ssid']:
+        return 0
+    return _write_day('phone_state', [(int(time.time()) * 1000, rec)])
+
+
 def run() -> None:
     loop_every(INTERVAL, sample, 'phone')
 
@@ -487,3 +573,9 @@ if __name__ == '__main__':
         print(f"新增 {r['sms']} 条短信。")
     if r['calls']:
         print(f"新增 {r['calls']} 条通话记录。")
+    if r['media']:
+        print(f"新增 {r['media']} 张照片记录。")
+    if r['calendar']:
+        print(f"新增 {r['calendar']} 个日历事件。")
+    if r['state']:
+        print("记录了一次电量与 WiFi 状态。")

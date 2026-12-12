@@ -6,3 +6,4 @@ secrets.json
 dashboard/days/
 config.toml
 .claude/
+imports/
