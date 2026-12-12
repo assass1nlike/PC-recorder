@@ -1,4 +1,7 @@
-'''屏幕内容采集：定时截屏，用 Windows 自带 OCR 识别文字，写入 data/screen/YYYY-MM-DD.jsonl，截图存 data/screens/。
+'''屏幕内容采集：定时截屏，文字优先从窗口的无障碍树读，读不到才用 Windows 自带 OCR 识别，写入 data/screen/YYYY-MM-DD.jsonl，截图存 data/screens/。
+
+所谓“读不到”：应用没开放无障碍接口、界面是自绘的（微信、多数游戏）、文字在图片或视频里。这时退回
+截图识别。截图本身每帧都存，不因文字来源而变。
 
 每 CHECK 秒检查一次（超过 IDLE_SLOW 秒无键鼠时放宽到 SLOW 秒），锁屏时不截。每次先把屏幕缩成小灰度图，
 与上一张“已记录”的截图比较；变化的像素不到 CHANGE_FRAC，且前台窗口没变，就跳过。比较对象是上一张已记录的，
@@ -7,6 +10,7 @@
 每条记录：
   app / title / rect   前台应用、窗口标题、窗口位置（屏幕物理像素）
   img                  截图相对 data/ 的路径（1600 宽 WebP）
+  src                  文字的来源，uia 或 ocr
   lines                识别出的全部文字行 [文字, x, y, w, h]，坐标为屏幕物理像素
   new                  相对最近 DEDUP 秒内各截图新出现的行在 lines 中的下标
   prev                 上一屏内容停留的秒数 dur 及其中有键鼠操作的秒数 input（上一屏在此之前一直未变）
@@ -53,6 +57,7 @@ IMG_WIDTH = 1600
 IMG_QUALITY = 50
 DEDUP = 600.0
 KEEP_DAYS = 7
+UIA_MIN_CHARS = 40   # 无障碍树里的文字少于这么多，说明这个窗口没开放，改用截图识别
 PRIVATE = re.compile(r'Private Browsing|InPrivate|Incognito|隐私浏览|无痕')
 EXCLUDE = {a.lower() for a in CONFIG.get('screen', {}).get('exclude', [])}
 REPO = CONFIG.get('upload', {}).get('repo', '')
@@ -61,6 +66,8 @@ CJK_SPACE = re.compile(r'(?<=[　-鿿＀-￯]) (?=[　-鿿＀-￯])')
 _engine = OcrEngine.try_create_from_language(Language('zh-Hans-CN'))
 if _engine is None:
     raise ImportError('系统没有中文 OCR 语言包')
+
+from uia_text import text_lines  # noqa: E402  必须放在 OCR 引擎之后：uiautomation 先初始化 COM 的话，进程退出时会崩
 
 
 def _fg():
@@ -154,19 +161,23 @@ class Screen:
         path.parent.mkdir(parents=True, exist_ok=True)
         img.resize((IMG_WIDTH, round(img.height * IMG_WIDTH / img.width)), Image.LANCZOS).save(
             path, 'WEBP', quality=IMG_QUALITY)
-        small = img.resize((OCR_WIDTH, round(img.height * OCR_WIDTH / img.width)), Image.LANCZOS)
-        lines = ocr(small, img.width / OCR_WIDTH)
+        scale = img.width / max(1, win32api.GetSystemMetrics(0))  # 本进程未声明 DPI 感知，窗口坐标是逻辑像素
+        lines = text_lines(h, scale)
+        src = 'uia'
+        if sum(len(ln[0]) for ln in lines) < UIA_MIN_CHARS:  # 界面没开放无障碍，或文字在图片里
+            small = img.resize((OCR_WIDTH, round(img.height * OCR_WIDTH / img.width)), Image.LANCZOS)
+            lines = ocr(small, scale)
+            src = 'ocr'
         while self.recent and now - self.recent[0][0] > DEDUP:
             self.recent.popleft()
         seen = set().union(*(s for _, s in self.recent)) if self.recent else set()
         new = [i for i, ln in enumerate(lines) if ln[0] not in seen]
         self.recent.append((now, {ln[0] for ln in lines}))
-        scale = img.width / max(1, win32api.GetSystemMetrics(0))  # 本进程未声明 DPI 感知，窗口坐标是逻辑像素
         try:
             rect = [round(v * scale) for v in win32gui.GetWindowRect(h)]
         except Exception:  # noqa: BLE001
             rect = None
-        append_jsonl('screen', {'app': app, 'title': title, 'rect': rect, 'img': rel,
+        append_jsonl('screen', {'app': app, 'title': title, 'rect': rect, 'img': rel, 'src': src,
                                 'lines': lines, 'new': new, 'prev': self._prev(now)})
         self.thumb, self.key, self.since, self.input_s, self.paused = thumb, key, now, 0.0, False
 

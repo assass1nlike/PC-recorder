@@ -19,12 +19,12 @@ import win32process
 
 from common import append_jsonl, loop_every
 from pc_state import _idle_seconds, _locked
+from uia_text import poke
 
 SAMPLE = 5.0
 ACTIVE_WITHIN = 120.0
 PAGE_TEXT = 300  # 换页时记录的页面文字上限
 _last = {}       # app -> 上次记录的内容
-_poked = {}      # hwnd -> 上次唤醒时间
 
 
 def _fg():
@@ -34,18 +34,6 @@ def _fg():
     except Exception:  # noqa: BLE001
         return None, None, ''
     return name, h, win32gui.GetWindowText(h)
-
-
-def _poke(h):
-    '''每 10 分钟给 Chromium 渲染窗口发一次 WM_GETOBJECT，让其开放无障碍树。'''
-    if time.time() - _poked.get(h, 0) < 600:
-        return
-    _poked[h] = time.time()
-    kids = []
-    win32gui.EnumChildWindows(h, lambda c, _: kids.append(c), None)
-    for c in kids:
-        if win32gui.GetClassName(c) == 'Chrome_RenderWidgetHostHWND':
-            ctypes.windll.user32.SendMessageW(c, 0x003D, 0, -25)
 
 
 def _find(root, depth, pred, limit=3000):
@@ -218,7 +206,7 @@ def sample() -> None:
     if app not in READERS:
         return
     if app in CHROMIUM:
-        _poke(h)
+        poke(h)
     try:
         root = auto.ControlFromHandle(h)
         info = READERS[app](root, title)
