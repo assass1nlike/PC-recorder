@@ -73,6 +73,7 @@
   .venv\Scripts\python dashboard\serve.py
   ```
 - 数据：`dashboard/build.py [日期 ...]` 把 `data/` 整理成 `dashboard/days/日期.js`，不给日期时处理所有日期。
+- 位置卡片带 OSM 底图：`build.py` 会按当天点的范围选缩放级别，把缺的瓦片从 FOSSGIS 镜像下到 `data/tiles/`，之后离线用，`serve.py` 用 `/tiles/` 提供。没网时缺的瓦片就不画，卡片退回无底图的样子。
 
 ## 隐私
 

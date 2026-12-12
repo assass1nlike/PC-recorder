@@ -1,7 +1,8 @@
-'''本地查看仪表盘：在 127.0.0.1:8765 上提供 dashboard/ 的静态页面，并把 /screens/ 映射到 data/screens/（截图）。
+'''本地查看仪表盘：在 127.0.0.1:8765 上提供 dashboard/ 的静态页面，并把 /screens/ 映射到 data/screens/、
+/tiles/ 映射到 data/tiles/（位置卡片的底图）。
 
 用法：.venv/Scripts/python dashboard/serve.py [端口]，然后打开 http://127.0.0.1:8765/
-只监听本机。data/ 下除截图外的内容不对外提供。
+只监听本机。data/ 下除截图和瓦片外的内容不对外提供。
 '''
 import sys
 from functools import partial
@@ -9,15 +10,17 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCREENS = HERE.parent / 'data' / 'screens'
+DATA = HERE.parent / 'data'
+ROUTES = {'/screens/': DATA / 'screens', '/tiles/': DATA / 'tiles'}
 
 
 class Handler(SimpleHTTPRequestHandler):
     def translate_path(self, path):
         p = path.split('?', 1)[0].split('#', 1)[0]
-        if p.startswith('/screens/'):
-            f = (SCREENS / p[len('/screens/'):]).resolve()
-            return str(f) if SCREENS.resolve() in f.parents else str(SCREENS / '_')
+        for prefix, root in ROUTES.items():
+            if p.startswith(prefix):
+                f = (root / p[len(prefix):]).resolve()
+                return str(f) if root.resolve() in f.parents else str(root / '_')
         return super().translate_path(path)
 
     def end_headers(self):

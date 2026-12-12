@@ -12,7 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'activity'))
+sys.path.insert(0, str(ROOT / 'dashboard'))
 import segment as sg  # noqa: E402
+import tiles as tl  # noqa: E402
 
 OUT = ROOT / 'dashboard' / 'days'
 LANES = 12
@@ -298,26 +300,54 @@ def _places(pts, gap=15.0):
     '''按距离把当天的点聚成地点，并估算每处停留了多久。
 
     判定同一地点的容差取两点定位精度的较小值，限制在 150 到 500 米：电脑靠 WiFi 反查，
-    实测精度在 400 米左右，容差再小同一个房间也会被拆成好几处。
+    实测精度在 400 米左右，容差再小同一个房间也会被拆成好几处。WiFi 名相同就是同一处，
+    优先于距离判断（同一个网络反查出来的坐标本身就可能差几百米）。
     停留时长按“每个点持续到下一个点”累加，间隔超过 gap 分钟按 gap 算（中间可能没有采样）。
     '''
     cs, idx = [], []
     for p in pts:
+        best, bestd = -1, None
         for i, c in enumerate(cs):
             tol = min(max(150.0, min(p['acc'] or 0, c['acc'] or 0)), 500.0)
-            if _dist(p['lat'], p['lon'], c['slat'] / c['n'], c['slon'] / c['n']) <= tol:
-                c['slat'] += p['lat']
-                c['slon'] += p['lon']
-                c['n'] += 1
-                c['e'] = p['m']
-                if not c['ssid'] and p['ssid']:
-                    c['ssid'] = p['ssid']
-                idx.append(i)
-                break
-        else:
+            d = _dist(p['lat'], p['lon'], c['slat'] / c['n'], c['slon'] / c['n'])
+            if (p['ssid'] and p['ssid'] == c['ssid']) or d <= tol:
+                if bestd is None or d < bestd:
+                    best, bestd = i, d
+        if best < 0:
             cs.append({'slat': p['lat'], 'slon': p['lon'], 'n': 1, 'acc': p['acc'], 'ssid': p['ssid'],
                        's': p['m'], 'e': p['m'], 'sec': 0.0})
             idx.append(len(cs) - 1)
+        else:
+            c = cs[best]
+            c['slat'] += p['lat']
+            c['slon'] += p['lon']
+            c['n'] += 1
+            c['e'] = p['m']
+            if not c['ssid'] and p['ssid']:
+                c['ssid'] = p['ssid']
+            idx.append(best)
+    # 质心漂移会让同一处被拆成两簇，时间范围互相包含；最后把中心相距在容差内的并掉
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(cs)):
+            for j in range(i + 1, len(cs)):
+                a, b = cs[i], cs[j]
+                tol = min(max(150.0, min(a['acc'] or 0, b['acc'] or 0)), 500.0)
+                same = a['ssid'] and a['ssid'] == b['ssid']
+                if same or _dist(a['slat'] / a['n'], a['slon'] / a['n'],
+                                 b['slat'] / b['n'], b['slon'] / b['n']) <= tol:
+                    a['slat'] += b['slat']
+                    a['slon'] += b['slon']
+                    a['n'] += b['n']
+                    a['s'], a['e'] = min(a['s'], b['s']), max(a['e'], b['e'])
+                    a['sec'] += b['sec']
+                    a['ssid'] = a['ssid'] or b['ssid']
+                    cs.pop(j)
+                    changed = True
+                    break
+            if changed:
+                break
     for k, p in enumerate(pts):
         nxt = pts[k + 1]['m'] if k + 1 < len(pts) else p['m'] + gap
         cs[idx[k]]['sec'] += max(0.0, min(nxt - p['m'], gap)) * 60
@@ -343,7 +373,9 @@ def location(day, day0):
     if not pts:
         return None
     pts.sort(key=lambda p: p['m'])
-    return {'pts': pts, 'places': _places(pts)}
+    z, have = tl.ensure([p['lat'] for p in pts], [p['lon'] for p in pts], 1100 - 80, 340 - 80)
+    return {'pts': pts, 'places': _places(pts),
+            'map': {'z': z, 'tiles': have} if have else None}
 
 
 # ==== Garmin 健康数据 ====
