@@ -270,7 +270,8 @@ def _fmt(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).strftime('%m-%d %H:%M')
 
 
-LOC_PATH = '/sdcard/Download/pc-recorder/location.jsonl'
+LOC_HOME = '/data/data/com.termux/files/home/location.jsonl'   # 现在脚本写这里
+LOC_PATH = '/sdcard/Download/pc-recorder/location.jsonl'        # 旧版脚本写共享存储
 
 
 def _ms(v):
@@ -328,7 +329,9 @@ def _pull_location(state: dict) -> int:
     兼容 termux-location 的原始格式（latitude/longitude/accuracy/timestamp）和精简格式（lat/lon/acc/t），
     多行和单行都认。文件不存在（还没配手机端）时什么也不做。
     '''
-    out = adb('exec-out', 'cat', LOC_PATH, timeout=60)
+    out = adb('exec-out', 'run-as', 'com.termux', 'cat', LOC_HOME, timeout=60)
+    if '"lat' not in out and 'latitude' not in out:  # 还是旧版脚本写的共享存储
+        out = adb('exec-out', 'cat', LOC_PATH, timeout=60)
     if '"lat' not in out and 'latitude' not in out:
         return 0
     last = int(state.get('loc_ms', 0))
