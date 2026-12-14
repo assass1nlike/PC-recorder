@@ -14,6 +14,44 @@
 - 开机自启：运行 `install_autostart.ps1`，在启动文件夹创建 `PC-recorder.lnk`，登录后自动运行 `start.vbs`。
 - 某个采集器依赖的配置或外部模块缺失时只跳过该采集器，并记到 `data/errors/`。
 
+## 手机
+
+手机上没有常驻采集程序，定位循环除外；其余数据由电脑端每 15 分钟通过 adb 无线调试拉取。下面是一次性设置。
+
+**adb。** 电脑上装 Android platform-tools，在 `config.toml` 的 `[phone] adb` 写 `adb.exe` 路径，或直接放进 PATH。
+
+**三个 Termux 包必须同签名。** Termux、Termux:API、Termux:Boot 共用 `sharedUserId=com.termux`，签名不同会被系统拒绝安装，报 `Apps that share the same user requires the same signature`。三者统一装 GitHub 的 debug 构建：Termux 和 Termux:API 在 [termux-app releases](https://github.com/termux/termux-app/releases)，Termux:Boot 在 [termux-boot releases](https://github.com/termux/termux-boot/releases)（文件名形如 `termux-boot-app_v0.8.1+github.debug.apk`）。Play 商店的 Termux 已停止维护，F-Droid 的构建签名与 GitHub debug 构建不同，不能混装。装完用 `adb shell dumpsys package com.termux | grep signatures` 核对，三个包应是同一个摘要。
+
+**权限。** 系统设置里给 Termux:API 授予短信、通话记录、定位，定位选「始终允许」（只给「使用期间」读不到后台定位）。然后在 Termux 里 `pkg install termux-api`，执行一次 `termux-wake-lock`，并把 Termux 加进电池优化白名单、关掉后台限制。
+
+**无线调试。** 开发者选项 → 无线调试 → 使用配对码配对设备，记下端口和 6 位码，在电脑上：
+
+```powershell
+adb pair <IP>:<配对端口> <配对码>
+```
+
+配对码和端口每次重开无线调试都会变。手机连在电脑热点上时 IP 在 `192.168.137.x`，`phone.py` 会从 ARP 表和端口扫描里自己找。
+
+**定位循环。** `collectors/phone_location.sh` 每 5 分钟记一次定位到 Termux 私有目录的 `~/location.jsonl`。推到手机上：
+
+```powershell
+Get-Content 'collectors/phone_location.sh' -Raw | adb -s <IP>:<端口> shell "run-as com.termux sh -c 'cat > files/home/phone_location.sh'"
+adb -s <IP>:<端口> shell "run-as com.termux sh -c 'chmod 700 files/home/phone_location.sh; cp files/home/phone_location.sh files/usr/bin/phone-location; chmod 700 files/usr/bin/phone-location'"
+```
+
+启动 `phone-location &`（或 `sh ~/phone_location.sh &`）。`pgrep -f phone-location` 有输出说明在跑，十分钟后 `wc -l ~/location.jsonl` 应在增长。
+
+**开机自启。** 装 Termux:Boot 后点开图标一次（没有界面，闪一下是正常的），它才会响应开机广播。然后在 `~/.termux/boot/` 放一个可执行脚本：
+
+```sh
+#!/data/data/com.termux/files/usr/bin/sh
+if pgrep -f phone-location >/dev/null 2>&1; then exit 0; fi
+termux-wake-lock
+nohup phone-location >/dev/null 2>&1 &
+```
+
+荣耀、华为等机型还要在「应用启动管理」里把 Termux 和 Termux:Boot 改成手动管理，自启动、关联启动、后台活动三个开关全开，否则开机时会被系统掐掉。
+
 ## 记录内容
 
 数据全部是 `data/<类别>/YYYY-MM-DD.jsonl`，每行带本地时区时间戳。
@@ -47,13 +85,13 @@
 - `location`：每 5 分钟一条位置，`src` 区分来源。
   - `pc`：Windows 定位服务给出的经纬度和精度（没有 GPS，靠 WiFi 和 IP 推算，通常几百米），加上当前 WiFi 的 SSID 和 BSSID；取不到坐标时只记 SSID。
   - `phone`：手机的定位，由 `phone` 采集器在每次同步时从手机拉取（见下），15 分钟一批。`ts` 是定位实际发生的时刻（手机端用 `elapsedMs` 换算），不是拉取时刻，所以原地不动时一条定位只会记一次。
-- `sms`：短信，含收发方向、号码、全文、已读状态和系统里的 `_id`。`calls`：通话记录，含方向、对方（通讯录名与号码）、时长和卡槽。两者都由 `phone` 采集器在每次同步时拉取，首次回填最近 300 条，之后按 `_id` / 指纹去重。手机上没法放常驻脚本，因为短信和通话记录只有 Termux:API 能读，所以采集器用 `adb run-as` 以 Termux 应用的身份执行 `termux-sms-list` / `termux-call-log`；这要求手机装的是可调试的 Termux（GitHub 发布页带 `debug` 的 APK），并在 Termux:API 里授予「短信」和「通话记录」权限。
+- `sms`：短信，含收发方向、号码、全文、已读状态和系统里的 `_id`。`calls`：通话记录，含方向、对方（通讯录名与号码）、时长和卡槽。两者都由 `phone` 采集器在每次同步时拉取，首次回填最近 300 条，之后按 `_id` / 指纹去重。手机上没法放常驻脚本，因为短信和通话记录只有 Termux:API 能读，所以采集器用 `adb run-as` 以 Termux 应用的身份执行 `termux-sms-list` / `termux-call-log`；这要求手机装的是可调试的 Termux（见「手机」）。
 - `media`：手机相册里新增的照片，记加入时间、路径和所在目录（截图、微信保存、相机等）。系统的 MediaStore 没填照片的 GPS 字段，读 EXIF 要拉原图，所以位置仍只靠 `location` 那条链路。
 - `calendar`：手机日历事件，含标题、起止时间、是否全天、地点，按开始时间归日；未来的日程也会出现。
 - `phone_state`：每次同步一条手机状态快照，含电量、充电状态、当前连的 WiFi 名和信号强度。
 - `contacts`：手机通讯录的变化。每次同步拉全量名单和上次比对，只记新增和删除的联系人（姓名 + 号码），没变就不写。
 - `bills`：支付宝和微信支付的账单。手机上没有能直接读的接口，所以用导出的 csv：把账单文件放进项目根目录的 `imports/`，运行 `python collectors/bills.py`，按订单号去重后写进 `data/bills/`，文件移到 `imports/done/`。两种账单的列名不同，按表头关键字找列。
-- `phone`：Android 手机的逐条使用事件（应用进入/离开前台、亮熄屏、解锁、通知），通过 adb 无线调试每 15 分钟拉取，按事件发生日期分文件。手机需开启无线调试并先 `adb pair` 配对一次；手机上只保留约 10 天的事件，间隔内连上一次即可补齐。想连上热点后立刻同步而不等轮询：`python collectors/phone.py`（加 `--force` 跳过 ARP 检查强制扫描端口）；它与后台采集器互斥，不会重复写事件。手机位置记录需要在手机上按 `collectors/phone_location.sh` 用 Termux 跑一个循环，把定位追加到 Termux 私有目录的 `~/location.jsonl`，同步时一并拉走。这个循环读的是系统缓存里的最后一次已知定位（`termux-location -r last`），由手机上任何应用的定位请求刷新；主动取新定位（不带 `-r last`）在后台会被系统丢掉，只有 Termux 在屏幕上时才要得到。所以手机上不跑定位应用时，位置记录会很稀疏，这是 Android 14 起对后台定位的限制。装了 Termux:Boot 的话，`~/.termux/boot/phone-location` 会在开机时自动拉起这个循环。
+- `phone`：Android 手机的逐条使用事件（应用进入/离开前台、亮熄屏、解锁、通知），通过 adb 无线调试每 15 分钟拉取，按事件发生日期分文件。手机需开启无线调试并先 `adb pair` 配对一次；手机上只保留约 10 天的事件，间隔内连上一次即可补齐。想连上热点后立刻同步而不等轮询：`python collectors/phone.py`（加 `--force` 跳过 ARP 检查强制扫描端口）；它与后台采集器互斥，不会重复写事件。手机位置记录靠 Termux 里跑的定位循环（见「手机」），同步时一并拉走。它读的是系统缓存的最后一次已知定位，由手机上任何应用的定位请求刷新；主动取新定位在后台会被系统丢掉，所以手机上不跑定位应用时位置记录会很稀疏。
 - `screen`：屏幕内容变化时截屏（锁屏、隐私窗口、`[screen] exclude` 中的应用除外），记录全部文字行及位置（`src` 标明来源：`uia` 是从窗口的无障碍树直接读出的原文，`ocr` 是界面不开放无障碍时的截图识别）、新出现的行、上一屏的停留时长和其中有键鼠操作的时长。截图存 `data/screens/日期/小时/`，每小时打包上传，上传满 7 天后本地删除。
 - 脱敏：会话文件复制和上传前会把常见格式的密钥（`hf_`、`sk-`、`ghp_` 等）替换成定长的 `前3位 + ***`。源文件里仍是明文。
 
