@@ -109,14 +109,18 @@ def _write_day(d: date, records: list[dict]) -> None:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+LOOKBACK = 7  # 最近这么多天每次重拉，见 sync_garmin
+
+
 def sync_garmin() -> None:
     st = read_state("garmin")
     # last_date: 上次已成功写入的最新日期（含）
     last_str = st.get("last_date", "")
     last = date.fromisoformat(last_str) if last_str else None
 
-    # 只同步到昨天——今天的数据尚未完整
-    yesterday = date.today() - timedelta(days=1)
+    today = date.today()
+    # 只按天定稿到昨天——今天的数据还在增长
+    yesterday = today - timedelta(days=1)
 
     # 确定要同步的日期范围
     if last is None:
@@ -125,18 +129,16 @@ def sync_garmin() -> None:
     else:
         start = last + timedelta(days=1)
 
-    api = _api()
-    if start <= yesterday:  # 有没补完的历史日期
-        d = start
-        while d <= yesterday:
-            _write_day(d, _fetch_day(api, d))
-            d += timedelta(days=1)
-        write_state("garmin", {"last_date": yesterday.isoformat()})
+    # 手表隔几天才把数据传到 Garmin 是常事，那几天当时拉到的是空记录。最近 LOOKBACK 天每次重拉，
+    # 文件是覆盖写，重复拉没有副作用；某天临时拉失败也不会留下永久空洞。
+    start = min(start, today - timedelta(days=LOOKBACK))
 
-    # 今天的数据在采集器运行期间持续增长，每次都要覆盖更新。
-    # 不能放进上面的分支：常态下 last_date 已经是昨天，没有历史要补，放进去就再也不刷新今天了。
-    today = date.today()
-    _write_day(today, _fetch_day(api, today))
+    api = _api()
+    d = start
+    while d <= today:
+        _write_day(d, _fetch_day(api, d))
+        d += timedelta(days=1)
+    write_state("garmin", {"last_date": yesterday.isoformat()})
 
 
 def run() -> None:
