@@ -57,10 +57,19 @@ ADB = CONFIG.get('phone', {}).get('adb') or shutil.which('adb')
 if not ADB or not Path(ADB).exists():
     raise ImportError('未找到 adb（config.toml [phone] adb）')
 
+_dev = ''           # 本次同步使用的设备，见 adb()
+CONTROL = {'devices', 'connect', 'disconnect', 'reconnect', 'pair', 'mdns',
+           'kill-server', 'start-server', 'version'}
+
 
 def adb(*args, timeout=60) -> str:
+    cmd = [ADB, *args]
+    # 同一台手机可能同时以 ip:端口 和 mDNS 服务名两个 transport 出现，不带 -s 的话 adb 会报
+    # more than one device；控制类命令（连接、配对、列设备）本来就不针对某台设备，不加。
+    if _dev and args[0] not in CONTROL:
+        cmd = [ADB, '-s', _dev, *args]
     try:
-        r = subprocess.run([ADB, *args], capture_output=True, text=True, encoding='utf-8', errors='replace',
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
                            timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired:  # 手机不在线时 connect 会卡住，属正常情况
         return ''
@@ -220,6 +229,8 @@ def _sync(force=False) -> dict:
     addr = connected() or reconnect(state, force)
     if not addr:
         return info
+    global _dev
+    _dev = addr
     if addr != state.get('addr'):
         state['addr'] = addr
         write_state('phone', state)
