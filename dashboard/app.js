@@ -475,22 +475,55 @@ function mouseHeat(D) {
   const cells = D.mouse_cells || [];
   if (!cells.length) { box.append(h('p', 'empty', '无鼠标记录')); return; }
   const [x0, y0, x1, y1, step] = D.mouse_range;
-  const W = 1100, H = 360;
-  const sx = (x) => ((x - x0) / Math.max(1, x1 - x0)) * (W - 20) + 10;
-  const sy = (y) => ((y - y0) / Math.max(1, y1 - y0)) * (H - 30) + 10;
-  const cw = Math.max(2, (step / Math.max(1, x1 - x0)) * (W - 20));
-  const chh = Math.max(2, (step / Math.max(1, y1 - y0)) * (H - 30));
-  const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' });
+  const W = 1100, H = 360, PAD = 8;
+  const spanX = Math.max(1, x1 - x0), spanY = Math.max(1, y1 - y0);
+  const gw = Math.max(1, Math.round(spanX / step) + 1);
+  const gh = Math.max(1, Math.round(spanY / step) + 1);
   const max = Math.max.apply(null, cells.map((c) => c[2]));
   const totalMoves = cells.reduce((a, c) => a + c[2], 0);
+
+  // 先在网格分辨率上把每个格子的次数写成像素亮度，再放大并模糊，得到连续分布而不是方块。
+  const hex = (getComputedStyle(document.documentElement).getPropertyValue('--accent') || '#3b6cf6').trim();
+  const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) || 0);
+  const small = document.createElement('canvas');
+  small.width = gw; small.height = gh;
+  const sctx = small.getContext('2d');
+  const img = sctx.createImageData(gw, gh);
   cells.forEach(([x, y, n]) => {
-    const r = el('rect', { x: sx(x), y: sy(y), width: cw + 0.5, height: chh + 0.5,
-                            fill: 'var(--accent)', 'fill-opacity': (0.05 + 0.95 * Math.sqrt(n / max)).toFixed(3), rx: 1 });
-    r.appendChild(el('title', {}, '屏幕 (' + x + ', ' + y + ') 附近  ' + n + ' 条'));
-    svg.appendChild(r);
+    const gx = Math.round((x - x0) / step), gy = Math.round((y - y0) / step);
+    if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) return;
+    const i = (gy * gw + gx) * 4;
+    img.data[i] = rgb[0]; img.data[i + 1] = rgb[1]; img.data[i + 2] = rgb[2];
+    img.data[i + 3] = Math.round(255 * Math.pow(n / max, 0.55));
   });
-  const cap = h('div', 'legend', '全天鼠标位置（移动+点击+滚轮，' + totalMoves.toLocaleString() + ' 条，' + Math.round((x1 - x0)) + '×' + Math.round((y1 - y0)) + ' 屏幕范围内 32px 网格聚合）');
-  box.append(cap, svg);
+  sctx.putImageData(img, 0, 0);
+
+  const dpr = window.devicePixelRatio || 1;
+  const cv = document.createElement('canvas');
+  cv.width = W * dpr; cv.height = H * dpr;
+  cv.style.width = '100%'; cv.style.height = 'auto'; cv.style.display = 'block';
+  const ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.filter = 'blur(' + (step * (W / spanX) * 0.9).toFixed(1) + 'px)';
+  ctx.drawImage(small, 0, 0, gw, gh, PAD, PAD, W - 2 * PAD, H - 2 * PAD);
+  ctx.filter = 'none';
+
+  const total = '全天鼠标位置（移动+点击+滚轮，' + totalMoves.toLocaleString() + ' 条，' +
+    Math.round(spanX) + '×' + Math.round(spanY) + ' 屏幕范围内，按 ' + step + 'px 网格聚合，平滑显示）';
+  const cap = h('div', 'legend', total);
+  const index = new Map(cells.map(([x, y, n]) => [x + ',' + y, n]));
+  cv.addEventListener('mousemove', (e) => {
+    const r = cv.getBoundingClientRect();
+    const px = (e.clientX - r.left) / r.width * W, py = (e.clientY - r.top) / r.height * H;
+    const sx = x0 + (px - PAD) / (W - 2 * PAD) * spanX;
+    const sy = y0 + (py - PAD) / (H - 2 * PAD) * spanY;
+    const kx = Math.floor(sx / step) * step, ky = Math.floor(sy / step) * step;
+    cap.textContent = '屏幕 (' + kx + ', ' + ky + ') 附近 ' + (index.get(kx + ',' + ky) || 0) + ' 条';
+  });
+  cv.addEventListener('mouseleave', () => { cap.textContent = total; });
+  box.append(cap, cv);
 }
 
 /* ==== Garmin 健康数据 ==== */
