@@ -34,7 +34,7 @@ adb pair <IP>:<配对端口> <配对码>
 
 **定位。** 手机上有两路，电脑端每次都拉：
 
-- GPSLogger（`com.mendhak.gpslogger`），分钟级。装上后授予定位、后台定位、通知权限，打开点 `START LOGGING` 即可，默认就是每分钟一个点、GPX 格式，写到 `/sdcard/Android/data/com.mendhak.gpslogger/files/YYYYMMDD.gpx`。它靠前台服务常驻，通知栏会一直挂一条。
+- GPSLogger（`com.mendhak.gpslogger`），分钟级。装上后授予定位、后台定位、通知权限，打开点 `START LOGGING` 即可，默认就是每分钟一个点、GPX 格式，写到 `/sdcard/Android/data/com.mendhak.gpslogger/files/YYYYMMDD.gpx`。它靠前台服务常驻，通知栏会一直挂一条。侧栏里进 General Options，把 `Start on bootup` 打开，重启后才会自动接着记。记录只在应用进程活着时进行，从最近任务里划掉它就停了，所以在最近任务里给它加锁、并把它的电池策略设成不受限制。
 - `collectors/phone_location.sh` 用 Termux 写的缓存定位（见下），作为兜底。
 
 **定位循环（兜底）。** `collectors/phone_location.sh` 每 5 分钟记一次定位到 Termux 私有目录的 `~/location.jsonl`。推到手机上：
