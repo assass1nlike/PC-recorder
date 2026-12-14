@@ -13,8 +13,9 @@
 立即同步一次：python collectors/phone.py（也可以 python collectors/phone.py --force，跳过 ARP 检查强制扫描）。
 后台采集器每 15 分钟自动同步一次；两者互斥，不会重复写事件。
 
-位置：如果手机上按 collectors/phone_location.sh 的方式在记录位置，每次同步会顺带拉取那段记录，
-按天写入 data/location/（src 为 phone），与电脑自己的定位（src 为 pc）放在一起。
+位置：每次同步拉取手机上的两路定位记录——GPSLogger 写在共享存储里的 GPX（分钟级，需要手机上装这个应用并开着记录），
+以及 collectors/phone_location.sh 用 Termux 写的缓存定位（稀疏）。两者都按天写入 data/location/（src 为 phone），
+与电脑自己的定位（src 为 pc）放在一起。
 
 短信与通话：每次同步以 Termux 应用自己的身份执行 termux-sms-list / termux-call-log，读写进
 data/sms/ 与 data/calls/。手机上不用常驻任何脚本，也没法常驻：短信和通话记录只有 Termux:API
@@ -270,8 +271,13 @@ def _fmt(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).strftime('%m-%d %H:%M')
 
 
-LOC_HOME = '/data/data/com.termux/files/home/location.jsonl'   # 现在脚本写这里
+LOC_HOME = '/data/data/com.termux/files/home/location.jsonl'   # Termux 定位脚本写的
 LOC_PATH = '/sdcard/Download/pc-recorder/location.jsonl'        # 旧版脚本写共享存储
+GPS_DIR = '/sdcard/Android/data/com.mendhak.gpslogger/files'    # GPSLogger 写的 GPX
+GPS_KEEP = 10          # 只读最近这么多天的 GPX，和手机事件的保留期一致
+PT = re.compile(r'<trkpt lat="([-\d.]+)" lon="([-\d.]+)">(.*?)</trkpt>', re.S)
+PT_TIME = re.compile(r'<time>([^<]+)</time>')
+PT_SRC = re.compile(r'<src>([^<]+)</src>')
 
 
 def _ms(v):
@@ -323,43 +329,100 @@ def _array(text: str):
     return False, []
 
 
-def _pull_location(state: dict) -> int:
-    '''拉取手机上 Termux 定时写入的位置记录，按天写入 data/location/，返回新增条数。
+def _termux_fix() -> list:
+    '''Termux 脚本写入的定位历史，返回 [{t, lat, lon, acc, p}]。
 
-    兼容 termux-location 的原始格式（latitude/longitude/accuracy/timestamp）和精简格式（lat/lon/acc/t），
-    多行和单行都认。文件不存在（还没配手机端）时什么也不做。
+    兼容 termux-location 的原始格式（latitude/longitude/accuracy/timestamp）和精简格式
+    （lat/lon/acc/t），多行和单行都认；文件不存在（没装那套脚本）时返回空。
     '''
     out = adb('exec-out', 'run-as', 'com.termux', 'cat', LOC_HOME, timeout=60)
-    if '"lat' not in out and 'latitude' not in out:  # 还是旧版脚本写的共享存储
+    if '"lat' not in out and 'latitude' not in out:  # 旧版脚本写的是共享存储
         out = adb('exec-out', 'cat', LOC_PATH, timeout=60)
     if '"lat' not in out and 'latitude' not in out:
-        return 0
-    last = int(state.get('loc_ms', 0))
-    by_day, newest = {}, last
+        return []
+    recs = []
     for r in _objects(out):
         if not isinstance(r, dict):
             continue
-        t = _ms(r.get('t') or r.get('timestamp'))
         lat = r.get('lat', r.get('latitude'))
         lon = r.get('lon', r.get('longitude'))
-        if not t or t <= last or lat is None or lon is None:
+        if lat is None or lon is None:
             continue
-        acc = r.get('acc', r.get('accuracy'))
-        rec = {'src': 'phone', 'lat': round(float(lat), 5), 'lon': round(float(lon), 5),
-               'acc': round(float(acc)) if acc is not None else None,
-               'provider': r.get('p') or r.get('provider') or ''}
-        dt = datetime.fromtimestamp(t / 1000, timezone.utc).astimezone()
-        by_day.setdefault(f'{dt:%Y-%m-%d}', []).append(
-            json.dumps(_clean({'ts': dt.isoformat(timespec='milliseconds'), **rec}), ensure_ascii=False) + '\n')
-        newest = max(newest, t)
+        recs.append({'t': _ms(r.get('t') or r.get('timestamp')), 'lat': lat, 'lon': lon,
+                     'acc': r.get('acc', r.get('accuracy')),
+                     'p': r.get('p') or r.get('provider') or ''})
+    return recs
+
+
+def _gpslogger_fix() -> list:
+    '''GPSLogger 写在共享存储里的 GPX 轨迹，每天一个文件，返回 [{t, lat, lon, acc, p}]。
+
+    用正则取 trkpt 而不是解析 XML：文件是边记录边追加的，可能抓到没写完的半截。
+    '''
+    listing = adb('shell', 'ls', GPS_DIR, timeout=30)
+    days = sorted(set(re.findall(r'(\d{8})\.gpx', listing)))[-GPS_KEEP:]
+    recs = []
+    for day in days:
+        xml = adb('exec-out', 'cat', f'{GPS_DIR}/{day}.gpx', timeout=60)
+        for lat, lon, body in PT.findall(xml):
+            m = PT_TIME.search(body)
+            if not m:
+                continue
+            s = PT_SRC.search(body)
+            recs.append({'t': _ms(m.group(1)), 'lat': lat, 'lon': lon, 'acc': None,
+                         'p': s.group(1) if s else ''})
+    return recs
+
+
+def _pull_location(state: dict) -> int:
+    '''取手机上的定位，按天写入 data/location/（src 为 phone），返回新增条数。
+
+    GPSLogger 的 GPX 是分钟级的，Termux 脚本那份是稀疏的缓存定位，两路各记一个游标：
+    时间交错时共用一个游标会把对方更早的点挡掉。
+    '''
+    by_day, newest = {}, {}
+    for key, recs in (('gps_ms', _gpslogger_fix()), ('loc_ms', _termux_fix())):
+        cur = int(state.get(key, 0))
+        newest[key] = cur
+        for r in recs:
+            t = r['t']
+            if not t or t <= cur:
+                continue
+            rec = {'src': 'phone', 'lat': round(float(r['lat']), 5), 'lon': round(float(r['lon']), 5),
+                   'acc': round(float(r['acc'])) if r.get('acc') is not None else None,
+                   'provider': r['p']}
+            dt = datetime.fromtimestamp(t / 1000, timezone.utc).astimezone()
+            by_day.setdefault(f'{dt:%Y-%m-%d}', []).append(
+                _clean({'ts': dt.isoformat(timespec='milliseconds'), **rec}))
+            newest[key] = max(newest[key], t)
     if not by_day:
         return 0
+    # 两路来源读的是同一个系统定位缓存，同一个定位会被两边各拿到一次，按 (时刻, 经纬度) 去重。
+    # 已落盘的也要比一遍，否则上一次同步拿到过的点会在下一次从另一路再进来。
+    n = 0
     with _lock:
-        for day, lines in by_day.items():
-            with open(day_dir('location') / f'{day}.jsonl', 'a', encoding='utf-8') as f:
-                f.writelines(lines)
-    state['loc_ms'] = newest
-    return sum(len(v) for v in by_day.values())
+        for day, recs in by_day.items():
+            path = day_dir('location') / f'{day}.jsonl'
+            seen = set()
+            if path.exists():
+                for ln in path.read_text(encoding='utf-8').splitlines():
+                    try:
+                        o = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if o.get('src') == 'phone':
+                        seen.add((str(o.get('ts'))[:19], o.get('lat'), o.get('lon')))
+            with path.open('a', encoding='utf-8') as f:
+                for r in recs:
+                    # 同一位置按秒比：两路来源各自算出的时刻会差几十毫秒
+                    k = (str(r['ts'])[:19], r['lat'], r['lon'])
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                    f.write(json.dumps(r, ensure_ascii=False) + '\n')
+                    n += 1
+    state.update(newest)
+    return n
 
 
 SMS_BIN = '/data/data/com.termux/files/usr/bin/termux-sms-list'

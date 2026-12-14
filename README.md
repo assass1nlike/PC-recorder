@@ -32,7 +32,12 @@ adb pair <IP>:<配对端口> <配对码>
 
 配对码和端口每次重开无线调试都会变。手机连在电脑热点上时 IP 在 `192.168.137.x`，`phone.py` 会从 ARP 表和端口扫描里自己找。
 
-**定位循环。** `collectors/phone_location.sh` 每 5 分钟记一次定位到 Termux 私有目录的 `~/location.jsonl`。推到手机上：
+**定位。** 手机上有两路，电脑端每次都拉：
+
+- GPSLogger（`com.mendhak.gpslogger`），分钟级。装上后授予定位、后台定位、通知权限，打开点 `START LOGGING` 即可，默认就是每分钟一个点、GPX 格式，写到 `/sdcard/Android/data/com.mendhak.gpslogger/files/YYYYMMDD.gpx`。它靠前台服务常驻，通知栏会一直挂一条。
+- `collectors/phone_location.sh` 用 Termux 写的缓存定位（见下），作为兜底。
+
+**定位循环（兜底）。** `collectors/phone_location.sh` 每 5 分钟记一次定位到 Termux 私有目录的 `~/location.jsonl`。推到手机上：
 
 ```powershell
 Get-Content 'collectors/phone_location.sh' -Raw | adb -s <IP>:<端口> shell "run-as com.termux sh -c 'cat > files/home/phone_location.sh'"
