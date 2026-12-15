@@ -32,35 +32,15 @@ adb pair <IP>:<配对端口> <配对码>
 
 配对码和端口每次重开无线调试都会变。手机连在电脑热点上时 IP 在 `192.168.137.x`，`phone.py` 会从 ARP 表和端口扫描里自己找。
 
-**定位。** 手机上有两路，电脑端每次都拉：
+**定位。** 手机装 GPSLogger（`com.mendhak.gpslogger`），分钟级。装上后授予定位、后台定位、通知权限，打开点 `START LOGGING` 即可，默认就是每分钟一个点、GPX 格式，写到 `/sdcard/Android/data/com.mendhak.gpslogger/files/YYYYMMDD.gpx`，电脑端每次同步拉最近 10 天的文件。它靠前台服务常驻，通知栏会一直挂一条。
 
-- GPSLogger（`com.mendhak.gpslogger`），分钟级。装上后授予定位、后台定位、通知权限，打开点 `START LOGGING` 即可，默认就是每分钟一个点、GPX 格式，写到 `/sdcard/Android/data/com.mendhak.gpslogger/files/YYYYMMDD.gpx`。它靠前台服务常驻，通知栏会一直挂一条。侧栏里进 General Options，把 `Start on bootup` 打开，重启后才会自动接着记。记录只在应用进程活着时进行，从最近任务里划掉它就停了，所以在最近任务里给它加锁，并把电池策略设成不受限制。也可以用 adb 直接加白名单：
+记录只在应用进程活着时进行，所以要保证它不被清掉。侧栏进 General Options，把 `Start on bootup` 和 `Start on app launch` 都打开；系统的应用启动管理里改成手动管理，自启动、关联启动、后台活动三项全开；最近任务里给它加锁。也可以用 adb 直接加白名单：
 
 ```powershell
 adb -s <IP>:<端口> shell cmd deviceidle whitelist +com.mendhak.gpslogger
 adb -s <IP>:<端口> shell cmd appops set com.mendhak.gpslogger RUN_IN_BACKGROUND allow
 ```
-- `collectors/phone_location.sh` 用 Termux 写的缓存定位（见下），作为兜底。
-
-**定位循环（兜底）。** `collectors/phone_location.sh` 每 5 分钟记一次定位到 Termux 私有目录的 `~/location.jsonl`。推到手机上：
-
-```powershell
-Get-Content 'collectors/phone_location.sh' -Raw | adb -s <IP>:<端口> shell "run-as com.termux sh -c 'cat > files/home/phone_location.sh'"
-adb -s <IP>:<端口> shell "run-as com.termux sh -c 'chmod 700 files/home/phone_location.sh; cp files/home/phone_location.sh files/usr/bin/phone-location; chmod 700 files/usr/bin/phone-location'"
-```
-
-启动 `phone-location &`（或 `sh ~/phone_location.sh &`）。`pgrep -f phone-location` 有输出说明在跑，十分钟后 `wc -l ~/location.jsonl` 应在增长。
-
-**开机自启。** 装 Termux:Boot 后点开图标一次（没有界面，闪一下是正常的），它才会响应开机广播。然后在 `~/.termux/boot/` 放一个可执行脚本：
-
-```sh
-#!/data/data/com.termux/files/usr/bin/sh
-if pgrep -f phone-location >/dev/null 2>&1; then exit 0; fi
-termux-wake-lock
-nohup phone-location >/dev/null 2>&1 &
-```
-
-荣耀、华为等机型还要在「应用启动管理」里把 Termux 和 Termux:Boot 改成手动管理，自启动、关联启动、后台活动三个开关全开，否则开机时会被系统掐掉。
+**Termux 的用途。** 短信、通话、联系人三项靠 `termux-sms-list`、`termux-call-log`、`termux-contact-list` 读，这些二进制在 Termux 自己的根文件系统里，由 adb 以它的身份执行。所以 Termux 要装（GitHub 的 debug 版 APK，否则 `run-as` 进不去），但不需要它常驻运行，也不需要开机自启。
 
 ## 记录内容
 

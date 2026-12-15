@@ -13,9 +13,8 @@
 立即同步一次：python collectors/phone.py（也可以 python collectors/phone.py --force，跳过 ARP 检查强制扫描）。
 后台采集器每 15 分钟自动同步一次；两者互斥，不会重复写事件。
 
-位置：每次同步拉取手机上的两路定位记录——GPSLogger 写在共享存储里的 GPX（分钟级，需要手机上装这个应用并开着记录），
-以及 collectors/phone_location.sh 用 Termux 写的缓存定位（稀疏）。两者都按天写入 data/location/（src 为 phone），
-与电脑自己的定位（src 为 pc）放在一起。
+位置：每次同步拉取 GPSLogger 写在共享存储里的 GPX（分钟级，需要手机上装这个应用并开着记录），按天写入
+data/location/（src 为 phone），与电脑自己的定位（src 为 pc）放在一起。
 
 短信与通话：每次同步以 Termux 应用自己的身份执行 termux-sms-list / termux-call-log，读写进
 data/sms/ 与 data/calls/。手机上不用常驻任何脚本，也没法常驻：短信和通话记录只有 Termux:API
@@ -271,8 +270,6 @@ def _fmt(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).strftime('%m-%d %H:%M')
 
 
-LOC_HOME = '/data/data/com.termux/files/home/location.jsonl'   # Termux 定位脚本写的
-LOC_PATH = '/sdcard/Download/pc-recorder/location.jsonl'        # 旧版脚本写共享存储
 GPS_DIR = '/sdcard/Android/data/com.mendhak.gpslogger/files'    # GPSLogger 写的 GPX
 GPS_KEEP = 10          # 只读最近这么多天的 GPX，和手机事件的保留期一致
 PT = re.compile(r'<trkpt lat="([-\d.]+)" lon="([-\d.]+)">(.*?)</trkpt>', re.S)
@@ -292,25 +289,6 @@ def _ms(v):
     return 0
 
 
-def _objects(text: str):
-    '''从文本里逐个取出完整的 JSON 对象，跳过夹在中间的坏行。
-
-    termux-location 默认输出多行缩进的 JSON，所以不能按行解析；这个函数对它和单行 JSON 都适用。
-    '''
-    dec = json.JSONDecoder()
-    i, n = 0, len(text)
-    while i < n:
-        i = text.find('{', i)
-        if i < 0:
-            return
-        try:
-            obj, i = dec.raw_decode(text, i)
-        except ValueError:
-            i += 1
-            continue
-        yield obj
-
-
 def _array(text: str):
     '''把 Termux:API 的输出解析成列表，返回 (是否解析成功, 列表)。
 
@@ -327,31 +305,6 @@ def _array(text: str):
             pass
         i = text.find('[', i + 1)
     return False, []
-
-
-def _termux_fix() -> list:
-    '''Termux 脚本写入的定位历史，返回 [{t, lat, lon, acc, p}]。
-
-    兼容 termux-location 的原始格式（latitude/longitude/accuracy/timestamp）和精简格式
-    （lat/lon/acc/t），多行和单行都认；文件不存在（没装那套脚本）时返回空。
-    '''
-    out = adb('exec-out', 'run-as', 'com.termux', 'cat', LOC_HOME, timeout=60)
-    if '"lat' not in out and 'latitude' not in out:  # 旧版脚本写的是共享存储
-        out = adb('exec-out', 'cat', LOC_PATH, timeout=60)
-    if '"lat' not in out and 'latitude' not in out:
-        return []
-    recs = []
-    for r in _objects(out):
-        if not isinstance(r, dict):
-            continue
-        lat = r.get('lat', r.get('latitude'))
-        lon = r.get('lon', r.get('longitude'))
-        if lat is None or lon is None:
-            continue
-        recs.append({'t': _ms(r.get('t') or r.get('timestamp')), 'lat': lat, 'lon': lon,
-                     'acc': r.get('acc', r.get('accuracy')),
-                     'p': r.get('p') or r.get('provider') or ''})
-    return recs
 
 
 def _gpslogger_fix() -> list:
@@ -375,30 +328,24 @@ def _gpslogger_fix() -> list:
 
 
 def _pull_location(state: dict) -> int:
-    '''取手机上的定位，按天写入 data/location/（src 为 phone），返回新增条数。
-
-    GPSLogger 的 GPX 是分钟级的，Termux 脚本那份是稀疏的缓存定位，两路各记一个游标：
-    时间交错时共用一个游标会把对方更早的点挡掉。
-    '''
-    by_day, newest = {}, {}
-    for key, recs in (('gps_ms', _gpslogger_fix()), ('loc_ms', _termux_fix())):
-        cur = int(state.get(key, 0))
-        newest[key] = cur
-        for r in recs:
-            t = r['t']
-            if not t or t <= cur:
-                continue
-            rec = {'src': 'phone', 'lat': round(float(r['lat']), 5), 'lon': round(float(r['lon']), 5),
-                   'acc': round(float(r['acc'])) if r.get('acc') is not None else None,
-                   'provider': r['p']}
-            dt = datetime.fromtimestamp(t / 1000, timezone.utc).astimezone()
-            by_day.setdefault(f'{dt:%Y-%m-%d}', []).append(
-                _clean({'ts': dt.isoformat(timespec='milliseconds'), **rec}))
-            newest[key] = max(newest[key], t)
+    '''取 GPSLogger 的 GPX，按天写入 data/location/（src 为 phone），返回新增条数。'''
+    cur = int(state.get('gps_ms', 0))
+    newest = cur
+    by_day = {}
+    for r in _gpslogger_fix():
+        t = r['t']
+        if not t or t <= cur:
+            continue
+        rec = {'src': 'phone', 'lat': round(float(r['lat']), 5), 'lon': round(float(r['lon']), 5),
+               'acc': round(float(r['acc'])) if r.get('acc') is not None else None,
+               'provider': r['p']}
+        dt = datetime.fromtimestamp(t / 1000, timezone.utc).astimezone()
+        by_day.setdefault(f'{dt:%Y-%m-%d}', []).append(
+            _clean({'ts': dt.isoformat(timespec='milliseconds'), **rec}))
+        newest = max(newest, t)
     if not by_day:
         return 0
-    # 两路来源读的是同一个系统定位缓存，同一个定位会被两边各拿到一次，按 (时刻, 经纬度) 去重。
-    # 已落盘的也要比一遍，否则上一次同步拿到过的点会在下一次从另一路再进来。
+    # 已落盘的也要比一遍：GPX 只增不减，游标回退或换手机时同一个点会再进来。
     n = 0
     with _lock:
         for day, recs in by_day.items():
@@ -414,14 +361,13 @@ def _pull_location(state: dict) -> int:
                         seen.add((str(o.get('ts'))[:19], o.get('lat'), o.get('lon')))
             with path.open('a', encoding='utf-8') as f:
                 for r in recs:
-                    # 同一位置按秒比：两路来源各自算出的时刻会差几十毫秒
                     k = (str(r['ts'])[:19], r['lat'], r['lon'])
                     if k in seen:
                         continue
                     seen.add(k)
                     f.write(json.dumps(r, ensure_ascii=False) + '\n')
                     n += 1
-    state.update(newest)
+    state['gps_ms'] = newest
     return n
 
 
