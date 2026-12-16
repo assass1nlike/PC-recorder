@@ -11,7 +11,7 @@
 本采集器会先试上次的地址，再试 mDNS，最后对上次 IP 所在网段里出现在 ARP 表的主机扫描 30000-50000 端口。
 
 立即同步一次：python collectors/phone.py（也可以 python collectors/phone.py --force，跳过 ARP 检查强制扫描）。
-后台采集器每 15 分钟自动同步一次；两者互斥，不会重复写事件。
+后台采集器不自动同步，需要时手动跑一次；同一时刻只允许一个同步在跑，不会重复写事件。
 
 位置：每次同步拉取 GPSLogger 写在共享存储里的 GPX（分钟级，需要手机上装这个应用并开着记录），按天写入
 data/location/（src 为 phone），与电脑自己的定位（src 为 pc）放在一起。
@@ -402,7 +402,7 @@ def _termux(cmd: str, *args, timeout=180) -> str:
 
 
 def _note(kind: str, state: dict, msg: str) -> None:
-    '''记下 Termux 端的失败；同一个错误只记一次，免得每 15 分钟往 errors 里刷一遍。'''
+    '''记下 Termux 端的失败；同一个错误只记一次，免得每次同步都往 errors 里刷一遍。'''
     msg = ' '.join(str(msg).split())[:300]
     if state.get(kind + '_err') != msg:
         state[kind + '_err'] = msg
@@ -594,7 +594,7 @@ def _pull_contacts(state: dict) -> int:
 def _pull_state(state: dict) -> int:
     '''每次同步记一条快照：电量、是否在充电、连的 WiFi 和信号强度。
 
-    完整的 WiFi 连接历史在 dumpsys wifi 里，但那份输出有 2.5 MB，每 15 分钟拉一次太重，
+    完整的 WiFi 连接历史在 dumpsys wifi 里，但那份输出有 2.5 MB，每次同步拉一次太重，
     这里只取 cmd wifi status 的当前状态。
     '''
     b = adb('shell', 'dumpsys', 'battery', timeout=30)

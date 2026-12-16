@@ -33,7 +33,6 @@ MODULES = {
     "appdetail": "app_detail",
     "garmin": "garmin_sync",
     "audio": "audio",
-    "phone": "phone",
     "location": "location",
     "screen": "screen",
     "daily": "daily",
