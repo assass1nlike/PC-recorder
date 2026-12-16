@@ -132,6 +132,16 @@ def _candidates(last_ip: str) -> list:
     return ips[:40]
 
 
+def _alive(ip) -> bool:
+    '''这台主机现在还答不答 ICMP。用于判断上次的地址是不是还在同一个网络里。'''
+    try:
+        r = subprocess.run(['ping', '-n', '1', '-w', '800', ip], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError:
+        return False
+    return r.returncode == 0
+
+
 def reconnect(state: dict, force=False) -> str:
     last = state.get('addr', '')
     last_ip = last.split(':')[0] if last else ''
@@ -143,11 +153,12 @@ def reconnect(state: dict, force=False) -> str:
         adb('connect', m.group(1), timeout=15)
         if connected():
             return connected()
-    # 局域网里除了上次的地址一个别的设备都没有时，多半是没连热点，整段扫描白扫；
-    # 手动同步可以 force 跳过这个判断
+    # 只有候选里除上次地址之外还有别的设备时才说明换了网络；只剩它一台时，还要再确认它确实不在线，
+    # 否则手机单独连热点（ARP 里本来就只有它）会被误判成没连，永远走不到扫描这一步
     cands = _candidates(last_ip)
     if not force and not any(ip != last_ip for ip in cands):
-        return ''
+        if not (last_ip and _alive(last_ip)):
+            return ''
     for ip in cands:
         with ThreadPoolExecutor(max_workers=400) as ex:
             ports = [p for p, ok in zip(range(30000, 50001), ex.map(lambda p: _open(ip, p), range(30000, 50001))) if ok]
