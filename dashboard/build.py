@@ -391,6 +391,8 @@ def _places(pts, gap=15.0):
                     a['sec'] += b['sec']
                     a['ssid'] = a['ssid'] or b['ssid']
                     cs.pop(j)
+                    # idx 记的是簇在 cs 里的下标，删掉 j 后要把指向 j 的改到 i，比 j 大的整体前移
+                    idx = [i if k == j else (k - 1 if k > j else k) for k in idx]
                     changed = True
                     break
             if changed:
