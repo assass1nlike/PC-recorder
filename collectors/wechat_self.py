@@ -6,6 +6,7 @@
 import hashlib
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 from common import CONFIG  # noqa: E402
@@ -73,6 +74,7 @@ def sample() -> None:
             con.close()
     if out_rows:
         append_many('chat_wechat', out_rows)
+    st['synced_at'] = time.time()  # daily 据此判断某天的微信数据是否已齐
     write_state('wechat_self', st)
 
 

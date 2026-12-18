@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from common import CONFIG, DATA, append_jsonl, append_many, firefox_profile, loop_every, read_state, write_state
@@ -206,11 +207,15 @@ SYNCS = (sync_firefox, sync_chromium, sync_powershell, sync_wsl, sync_ai_session
 
 
 def sample() -> None:
+    ok = True
     for fn in SYNCS:
         try:
             fn()
         except Exception as e:  # noqa: BLE001
+            ok = False
             append_jsonl("errors", {"collector": fn.__name__, "error": repr(e)})
+    if ok:  # 全部成功才算这一轮同步完成；daily 据此判断某天的历史数据是否已齐
+        write_state("history_sync", {"synced_at": time.time()})
 
 
 def run() -> None:
