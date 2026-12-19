@@ -3,7 +3,10 @@
 用法：.venv/Scripts/python -I activity/segment.py 2026-12-01
 '''
 import json
+import math
+import sqlite3
 import sys
+import urllib.parse
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -202,11 +205,131 @@ def utc_ts(s):
     return datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp()
 
 
+def _varint(b, i):
+    n, sh = 0, 0
+    while i < len(b):
+        c = b[i]
+        i += 1
+        n |= (c & 127) << sh
+        if c < 128:
+            return n, i
+        sh += 7
+    raise ValueError('truncated varint')
+
+
+def _pb(b):
+    '''最小 protobuf 解码：返回 [(字段号, 值)]，varint 给 int，长度分隔给 bytes。'''
+    out, i = [], 0
+    while i < len(b):
+        key, i = _varint(b, i)
+        fld, wt = key >> 3, key & 7
+        if wt == 0:
+            v, i = _varint(b, i)
+        elif wt == 2:
+            n, i = _varint(b, i)
+            v, i = b[i:i + n], i + n
+        elif wt == 1:
+            v, i = b[i:i + 8], i + 8
+        elif wt == 5:
+            v, i = b[i:i + 4], i + 4
+        else:
+            raise ValueError(f'wire type {wt}')
+        out.append((fld, v))
+    return out
+
+
+def _first(fields, fld):
+    for k, v in fields:
+        if k == fld:
+            return v
+    return None
+
+
+def _agy_text(payload):
+    '''从 Antigravity 的 step_payload 取用户消息文本：字段 19 内字段 2 是纯文本，否则字段 3 内字段 1/2。'''
+    if not payload:
+        return ''
+    try:
+        msg = _first(_pb(payload), 19)
+        if not msg:
+            return ''
+        f = _pb(msg)
+        t = _first(f, 2)
+        if isinstance(t, bytes) and t.strip():
+            return t.decode('utf-8', 'replace')
+        sub = _first(f, 3)
+        if sub:
+            g = _pb(sub)
+            for k in (1, 2):
+                v = _first(g, k)
+                if isinstance(v, bytes) and v.strip():
+                    return v.decode('utf-8', 'replace')
+    except (ValueError, IndexError):
+        pass
+    return ''
+
+
+def _file_url(s):
+    '''file:///d%3A/xx 转成 Windows 路径 d:\\xx。'''
+    p = urllib.parse.unquote(urllib.parse.urlparse(s).path)
+    if p.startswith('/') and len(p) > 2 and p[2] == ':':
+        p = p[1:]
+    return p.replace('/', '\\')
+
+
+def agy_prompts(day):
+    '''Antigravity 的用户提问：[(epoch, 'antigravity', 工作区目录, 文本)]。
+
+    data/agy_sessions 是 history_sync 复制来的会话 sqlite，一个 db 一段会话。
+    steps 里 step_type=14 是用户消息：时间在 metadata 字段 1（内层字段 1 为秒），
+    文本在 step_payload 字段 19，工作区在 trajectory_metadata_blob 字段 7（file:// URI）。
+    '''
+    lo = datetime.strptime(day, '%Y-%m-%d').timestamp()
+    hi = lo + 86400
+    out = []
+    d = DATA / 'agy_sessions'
+    for p in sorted(d.glob('*.db')) if d.exists() else []:
+        try:
+            con = sqlite3.connect(f'file:{p.as_posix()}?mode=ro', uri=True)
+        except sqlite3.Error:
+            continue
+        try:
+            tabs = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'steps' not in tabs:
+                continue
+            cwd = ''
+            if 'trajectory_metadata_blob' in tabs:
+                for (data,) in con.execute('SELECT data FROM trajectory_metadata_blob'):
+                    try:
+                        v = _first(_pb(data), 7)
+                    except (ValueError, IndexError):
+                        continue
+                    if isinstance(v, bytes) and v:
+                        cwd = _file_url(v.decode('utf-8', 'replace'))
+                        break
+            for meta, payload in con.execute('SELECT metadata, step_payload FROM steps WHERE step_type = 14'):
+                try:
+                    ts = _first(_pb(_first(_pb(meta), 1) or b''), 1)
+                except (ValueError, IndexError):
+                    continue
+                if not isinstance(ts, int) or not (lo <= ts < hi):
+                    continue
+                text = _agy_text(payload)
+                if text.strip():
+                    out.append((ts, 'antigravity', cwd, text))
+        except sqlite3.Error:
+            continue
+        finally:
+            con.close()
+    return out
+
+
 def ai_prompts(day):
-    '''返回当天用户向 Claude Code / Codex 的提问：[(epoch, 工具, 项目目录, 文本)]。
+    '''返回当天用户向 Claude Code / Codex / Antigravity 的提问：[(epoch, 工具, 项目目录, 文本)]。
 
     Claude：顶层 user 记录，origin.kind 为 human 且 content 为字符串；cwd 取该记录自带的。
     Codex：response_item 中 role 为 user 的 message；cwd 取文件里 session_meta。
+    Antigravity：见 agy_prompts。
     '''
     import glob
     lo = datetime.strptime(day, '%Y-%m-%d').timestamp()
@@ -247,6 +370,7 @@ def ai_prompts(day):
                 texts = [x.get('text', '') for x in p.get('content', []) if x.get('type') == 'input_text']
                 text = '\n'.join(x for x in texts if not x.lstrip().startswith('# Files mentioned'))
                 out.append((t, 'codex', cwd, text))
+    out += agy_prompts(day)
     return sorted(set(out))
 
 
@@ -288,6 +412,35 @@ def _strip_image_tags(text):
     '''去掉 Codex 提问里的 <image ...> 占位标签，只留用户写的文字。'''
     import re
     return re.sub(r'<image[^>]*>|</image>', '', text).strip()
+
+
+def _dist_m(a, b):
+    '''两点 (lat, lon) 的球面距离，米。'''
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    x = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371000 * math.asin(math.sqrt(x))
+
+
+def location_points(day):
+    '''当天的位置采样，按时间排序：[{'t', 'src', 'ssid', 'lat', 'lon'}]。'''
+    out = []
+    for r in load('location', day):
+        t = to_ts(r['ts'])
+        out.append({'t': t, 'src': r.get('src', ''), 'ssid': r.get('ssid'), 'lat': r.get('lat'), 'lon': r.get('lon')})
+    return sorted(out, key=lambda x: x['t'])
+
+
+def _seg_location(pts, a, b, pc_prev):
+    '''时段的位置特征：wifi 为电脑连接的 WiFi 名（时段内换过则用 → 连接；时段内没有采样时取此前 15 分钟内最近一条），
+    move 为手机 GPS 相对时段首点的最大位移（米，不足两点记 0）。'''
+    names = [p['ssid'] for p in pts if p['src'] == 'pc' and a <= p['t'] < b]
+    if not names:
+        prev = [p for p in pc_prev if a - 900 <= p['t'] < a]
+        names = [prev[-1]['ssid']] if prev else []
+    wifi = '→'.join(dict.fromkeys(n for n in names if n))
+    ph = [p for p in pts if p['src'] == 'phone' and a <= p['t'] < b and p['lat'] is not None and p['lon'] is not None]
+    move = round(max(_dist_m((ph[0]['lat'], ph[0]['lon']), (p['lat'], p['lon'])) for p in ph[1:])) if len(ph) >= 2 else 0
+    return wifi, move
 
 
 def _details(rows):
@@ -443,6 +596,8 @@ def build_segments(day):
     views = [(r['opened_at'], r.get('name') or r['conv']) for r in load('wechat_view', day)]
     phone_segs = [x for x in (phone_usage(day) or {}).get('segs', []) if x[2] != LAUNCHER]
     frames = screen_frames(day)
+    locs = location_points(day)
+    pc_locs = [p for p in locs if p['src'] == 'pc']
 
     SYSTEM = {'explorer.exe', 'ShellExperienceHost.exe', 'TextInputHost.exe', 'SystemSettings.exe',
               'SearchHost.exe', 'StartMenuExperienceHost.exe', 'LockApp.exe'}
@@ -455,7 +610,8 @@ def build_segments(day):
         vs = [(k[0], n) for k, n in f['visible'].most_common() if k[0] not in SYSTEM]
         return vs[0][0] if vs else ''
 
-    TOOL_OF = {'ChatGPT.exe': 'codex', 'Codex.exe': 'codex', 'claude.exe': 'claude', 'WindowsTerminal.exe': 'claude'}
+    TOOL_OF = {'ChatGPT.exe': 'codex', 'Codex.exe': 'codex', 'claude.exe': 'claude', 'WindowsTerminal.exe': 'claude',
+               'Antigravity.exe': 'antigravity'}
 
     def proj_at(w, tool):
         '''窗口所属项目：前台应用对应工具的提问中，窗口内第一条的目录；没有则延续此前最近一条（4 小时内）。'''
@@ -476,7 +632,7 @@ def build_segments(day):
         while w < b:
             s, e = max(a, w), min(b, w + WIN)
             app = main_app(feats[w]) if w in feats else ''
-            ai_apps = {'ChatGPT.exe', 'claude.exe', 'Codex.exe', 'WindowsTerminal.exe'}
+            ai_apps = {'ChatGPT.exe', 'claude.exe', 'Codex.exe', 'WindowsTerminal.exe', 'Antigravity.exe'}
             proj = proj_at(w, TOOL_OF[app]) if app in ai_apps else ''
             if cur and cur['app'] == app and cur['proj'] == proj:
                 cur['end'] = e
@@ -521,6 +677,7 @@ def build_segments(day):
         fr = [f for f in frames if a <= f['t'] < b and not f.get('excluded')]
         s['screen'] = screen_text(fr)
         s['static'] = [[f['app'], f['title'][:60], f['dur'], f['input']] for f in fr if (f['dur'] or 0) >= 120]
+        s['wifi'], s['move'] = _seg_location(locs, a, b, pc_locs)
     return merged
 
 

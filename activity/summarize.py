@@ -22,7 +22,8 @@ CATEGORIES = ['科研', '编程', '学习', '阅读', '写作', '浏览', '社�
 PROMPT = '''下面是我一天中电脑使用的若干时段，按时间顺序排列。请推断每个时段我在做什么。
 
 背景：
-- “AI 提问”带有项目目录（cwd），这是判断项目最可靠的依据。ChatGPT.exe 是 Codex 桌面端，claude.exe 是 Claude 桌面端（含 Claude Code）。
+- “AI 提问”带有项目目录（cwd），这是判断项目最可靠的依据。ChatGPT.exe 是 Codex 桌面端，claude.exe 是 Claude 桌面端（含 Claude Code），Antigravity.exe 是 Antigravity 编辑器。
+- “位置”里的 WiFi 是电脑当时连接的网络名，时段内换过用 → 连接；手机移动约 N m/km 是手机相对时段起点的最大位移，不到 100 m 不列出（静止时的定位噪声）。同一 WiFi 名通常对应同一个地方，位移大说明在移动。
 - “可见窗口”是屏幕上可见的应用及窗口标题和秒数，多个窗口可能同时可见，秒数会重叠，仅作参考。
 - “手机前台应用”是同一时段手机上在前台的应用及秒数。如果它占了时段的大部分、而电脑上按键很少，说明我其实在看手机，按手机上的内容判断类别和描述。
 - “屏幕文字”是截屏 OCR 识别出的前台窗口里新出现的文字，有错字，用来判断具体在看或写什么内容。
@@ -72,9 +73,23 @@ def hm(t):
     return datetime.fromtimestamp(t).strftime('%H:%M')
 
 
+def _place(s):
+    '''时段的位置一行：电脑 WiFi 名，加上较大的手机位移。'''
+    parts = []
+    if s.get('wifi'):
+        parts.append('WiFi ' + s['wifi'])
+    m = s.get('move') or 0
+    if m >= 100:
+        parts.append('手机移动约 ' + (f'{m / 1000:.1f} km' if m >= 1000 else f'{m} m'))
+    return '；'.join(parts)
+
+
 def describe(i, s):
     '''把一个时段压缩成几行文本。'''
     lines = [f'[{i}] {hm(s["start"])}-{hm(s["end"])} 状态={s["state"]} 主应用={s.get("app") or "-"}']
+    loc = _place(s)
+    if loc:
+        lines.append('  位置: ' + loc)
     if s.get('windows'):
         lines.append('  可见窗口: ' + '; '.join(f'{a} 「{t}」{sec}s' for a, t, sec in s['windows']))
     if s.get('keys'):
@@ -134,7 +149,7 @@ def summarize(day):
         rows.append({'start': datetime.fromtimestamp(s['start']).isoformat(timespec='seconds'),
                      'end': datetime.fromtimestamp(s['end']).isoformat(timespec='seconds'),
                      'state': s['state'], **lab, 'model': cfg()['model'] if s['state'] not in FIXED else None,
-                     'evidence': {k: s.get(k) for k in ('app', 'project', 'windows', 'keys', 'pages', 'details', 'wechat_view', 'ai', 'wechat', 'clip', 'phone', 'screen', 'static')}})
+                     'evidence': {k: s.get(k) for k in ('app', 'project', 'wifi', 'move', 'windows', 'keys', 'pages', 'details', 'wechat_view', 'ai', 'wechat', 'clip', 'phone', 'screen', 'static')}})
     with open(out_dir / (day + '.jsonl'), 'w', encoding='utf-8') as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + '\n')
