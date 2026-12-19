@@ -171,6 +171,8 @@ function showDetail(a) {
   row('状态', (STATE[a.state] || [a.state])[0]);
   row('项目目录', ev.project);
   row('位置', [ev.wifi && 'WiFi ' + ev.wifi, ev.move >= 100 && ('手机移动约 ' + (ev.move >= 1000 ? (ev.move / 1000).toFixed(1) + ' km' : ev.move + ' m'))].filter(Boolean).join('；'));
+  (ev.sport || []).forEach((x) => row('手表运动', x));
+  (ev.hr || []).forEach((x) => row('手表心率', x));
   row('可见窗口', (ev.windows || []).map((w) => w[0].replace('.exe', '') + '「' + w[1] + '」' + w[2] + 's').join('；'));
   row('按键', Object.entries(ev.keys || {}).map(([k, v]) => k.replace('.exe', '') + ' ' + v).join('，'));
   row('浏览页面', (ev.pages || []).map((p) => p[0] + '「' + p[1] + '」' + p[2] + 's').join('；'));

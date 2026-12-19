@@ -443,6 +443,82 @@ def _seg_location(pts, a, b, pc_prev):
     return wifi, move
 
 
+# ==== Garmin ====
+HR_HIGH = 150      # 高心率阈值
+HR_MIN_SEC = 300   # 连续高于阈值至少这么久才算一次高心率事件
+HR_PAD = 600       # 高心率事件前后各带这么多秒的上下文
+
+
+def _hm(t):
+    return datetime.fromtimestamp(t).strftime('%H:%M')
+
+
+def garmin_day(day):
+    '''当天 Garmin 手表的心率采样 [(epoch, bpm)] 和运动记录 [{name, type, start, end, km, avg, max, kcal}]。'''
+    hr, acts = [], []
+    for r in load('garmin', day):
+        k, d = r.get('kind'), r.get('data')
+        if k == 'heart_rate' and isinstance(d, dict):
+            for v in d.get('heartRateValues') or []:
+                if isinstance(v, list) and len(v) >= 2 and v[1] is not None:
+                    hr.append((v[0] / 1000, v[1]))
+        elif k == 'activities' and isinstance(d, list):
+            for o in d:
+                st = o.get('startTimeLocal')
+                if not st:
+                    continue
+                try:
+                    start = datetime.strptime(st[:19], '%Y-%m-%d %H:%M:%S').timestamp()
+                except ValueError:
+                    continue
+                dur = o.get('duration') or 0  # Garmin 接口给的是秒
+                acts.append({'name': o.get('activityName') or '', 'type': (o.get('activityType') or {}).get('typeKey', ''),
+                             'start': start, 'end': start + max(dur, 1), 'km': round((o.get('distance') or 0) / 1000, 2),
+                             'avg': o.get('averageHR'), 'max': o.get('maxHR'), 'kcal': round(o.get('calories') or 0)})
+    return sorted(hr), sorted(acts, key=lambda x: x['start'])
+
+
+def hr_events(hr):
+    '''心率连续高于 HR_HIGH 且持续 HR_MIN_SEC 以上的事件：{start, end, avg, max, lo, hi}，lo/hi 为前后各带 HR_PAD 的上下文。'''
+    runs, cur = [], []
+    for t, v in hr:
+        if v > HR_HIGH:
+            if cur and t - cur[-1][0] > 300:
+                runs.append(cur)
+                cur = []
+            cur.append((t, v))
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    out = []
+    for r in runs:
+        if r[-1][0] - r[0][0] >= HR_MIN_SEC:
+            out.append({'start': r[0][0], 'end': r[-1][0], 'max': max(v for _, v in r),
+                        'avg': round(sum(v for _, v in r) / len(r)), 'lo': r[0][0] - HR_PAD, 'hi': r[-1][0] + HR_PAD})
+    return out
+
+
+def hr_text(e):
+    return f"心率持续>150 {_hm(e['start'])}–{_hm(e['end'])}（均 {e['avg']}，最高 {e['max']}）"
+
+
+def sport_text(a):
+    parts = [f"{a['name'] or a['type']} {_hm(a['start'])}–{_hm(a['end'])}"]
+    dur = a['end'] - a['start']
+    parts.append(f'{round(dur / 60)} 分钟' if dur >= 60 else f'{round(dur)} 秒')
+    if a['km'] > 0:
+        parts.append(f"{a['km']} km")
+    if a['avg'] is not None:
+        parts.append(f"均心率 {round(a['avg'])}")
+    if a['max'] is not None:
+        parts.append(f"最高 {round(a['max'])}")
+    if a['kcal']:
+        parts.append(f"{a['kcal']} kcal")
+    return '，'.join(parts)
+
+
 def _details(rows):
     '''把 app_detail 记录压缩成几行：PDF 按文档给页码范围和一段页面文字，Claude 给会话名，飞书给模块。'''
     out, pdf = [], {}
@@ -598,6 +674,8 @@ def build_segments(day):
     frames = screen_frames(day)
     locs = location_points(day)
     pc_locs = [p for p in locs if p['src'] == 'pc']
+    ghr, gacts = garmin_day(day)
+    hrev = hr_events(ghr)
 
     SYSTEM = {'explorer.exe', 'ShellExperienceHost.exe', 'TextInputHost.exe', 'SystemSettings.exe',
               'SearchHost.exe', 'StartMenuExperienceHost.exe', 'LockApp.exe'}
@@ -652,7 +730,8 @@ def build_segments(day):
     for s in merged:
         a, b = s['start'], s['end']
         s['ai'] = [(tool, cwd, x[:200]) for t, tool, cwd, x in prompts if a <= t < b]
-        s['project'] = s.get('proj') or (Counter(cwd for _, cwd, _ in s['ai'] if cwd).most_common(1)[0][0] if s['ai'] else '')
+        cw = Counter(cwd for _, cwd, _ in s['ai'] if cwd)
+        s['project'] = s.get('proj') or (cw.most_common(1)[0][0] if cw else '')
         s['wechat'] = [x[:200] for t, _, x in wx if a <= t < b]
         pages, vis, keys = Counter(), Counter(), Counter()
         clip = 0
@@ -678,6 +757,8 @@ def build_segments(day):
         s['screen'] = screen_text(fr)
         s['static'] = [[f['app'], f['title'][:60], f['dur'], f['input']] for f in fr if (f['dur'] or 0) >= 120]
         s['wifi'], s['move'] = _seg_location(locs, a, b, pc_locs)
+        s['hr'] = [hr_text(e) for e in hrev if a < e['hi'] and b > e['lo']]
+        s['sport'] = [sport_text(x) for x in gacts if a < x['end'] and b > x['start']]
     return merged
 
 

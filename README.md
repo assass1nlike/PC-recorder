@@ -70,7 +70,7 @@ adb -s <IP>:<端口> shell cmd appops set com.mendhak.gpslogger RUN_IN_BACKGROUN
   - PDF-XChange：文档名和当前页码，换页时附页面开头约 300 字。
   - Claude 桌面端：当前会话名和模式（chat 或 code）。
   - 飞书：当前所在模块（消息、云文档、日历等）。
-- `garmin`：Garmin Connect 健康数据，每小时同步一次，每天一个文件，`kind` 字段区分 `stats`（步数、卡路里、心率、压力、睡眠得分、体电量等当日汇总）、`sleep`（睡眠阶段详情）、`hrv`、`body_battery`、`stress`、`spo2`、`respiration`。需先运行 `garmin_login.py` 完成一次性登录。
+- `garmin`：Garmin Connect 健康数据，每小时同步一次，每天一个文件，`kind` 字段区分 `stats`（步数、卡路里、心率、压力、睡眠得分、体电量等当日汇总）、`sleep`（睡眠阶段详情）、`hrv`、`body_battery`、`stress`、`spo2`、`respiration`、`heart_rate`（全天心率采样，约每 2 分钟一个点）、`activities`（当天的运动记录）。需先运行 `garmin_login.py` 完成一次性登录。
 - `audio`：正在出声的播放器及其窗口标题（曲名），每 10 秒检测，曲目变化时记一条。
 - `location`：每 5 分钟一条位置，`src` 区分来源。
   - `pc`：Windows 定位服务给出的经纬度和精度（没有 GPS，靠 WiFi 和 IP 推算，通常几百米），加上当前 WiFi 的 SSID 和 BSSID；取不到坐标时只记 SSID。
@@ -94,7 +94,7 @@ adb -s <IP>:<端口> shell cmd appops set com.mendhak.gpslogger RUN_IN_BACKGROUN
 `activity/` 根据已采集的数据推断各时段在做什么。
 
 - `segment.py`：规则切段。按电脑状态切开，使用中的部分以 1 分钟为窗口，取主应用（截屏记录的前台应用停留最久，没有截屏数据时退回按键最多、其次可见时长最长，排除系统进程）和项目目录（前台 AI 工具最近一小时内提问的 cwd），二者相同的相邻窗口合并；短于 2 分钟的并入前一段（切出去又立刻切回来的抖动），2–3 分钟的只在与应用相同的上一段相邻时才并入。当天第一条状态记录之前的状态沿用前一天最后的状态（状态不变时采集器不记新事件）。采集器没运行的区间标为 `nodata`。
-- `summarize.py 日期`：把每段压缩成摘要（位置、窗口标题、按键数、页面、应用内信息、微信点开与发送、AI 提问）发给 LLM，输出项目、类别、一句话描述和置信度，连同依据写入 `data/activities/日期.jsonl`。离开、锁屏、待机不调模型。接口用 Anthropic Messages API 格式，在 `config.toml` 的 `[llm]` 配置。用 Haiku 级别的模型时一天约几十段，花费很低。注意这会把上述摘要（含窗口标题、AI 提问、微信发送内容）发给模型服务方。
+- `summarize.py 日期`：把每段压缩成摘要（位置、手表心率与运动、窗口标题、按键数、页面、应用内信息、微信点开与发送、AI 提问）发给 LLM，输出项目、类别、一句话描述和置信度，连同依据写入 `data/activities/日期.jsonl`。离开、锁屏、待机不调模型。接口用 Anthropic Messages API 格式，在 `config.toml` 的 `[llm]` 配置。用 Haiku 级别的模型时一天约几十段，花费很低。注意这会把上述摘要（含窗口标题、AI 提问、微信发送内容）发给模型服务方。
 - 自动运行：采集器里的 `daily` 线程每 10 分钟检查一次，对每个已结束的日子检查数据是否齐全，齐全了就标注一次并生成仪表盘数据，休眠或关机错过的日子之后补上，完成的日期记在 `data/_state/daily.json`。要重做某天，从这个文件里删掉该日期即可。齐全的判据：电脑端实时采集过了次日 0:30；`history_sync` 和 `wechat_self` 在日终后跑过一轮同步（state 里的 `synced_at` 不早于次日 0 点）；手机数据在日终后同步过一次（`phonesync`，满 10 天仍未同步则不再等）；Garmin 已同步过当天（`garmin.json` 的 `last_date`）。等待期间仪表盘只显示原始数据。当天的仪表盘数据每小时刷新一次，但不做标注。
 
 ## 仪表盘

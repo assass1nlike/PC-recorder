@@ -8,6 +8,8 @@
   stress      — 压力曲线
   spo2        — 血氧
   respiration — 呼吸频率
+  heart_rate  — 全天心率（约每 2 分钟一个点）
+  activities  — 当天的运动记录
 
 依赖：pip install garminconnect
 认证：先用项目根目录的 garmin_login.py 完成一次性登录，tokens 存入
@@ -93,6 +95,16 @@ def _fetch_day(api: Garmin, d: date) -> list[dict]:
     resp = _safe(lambda: api.get_respiration_data(ds, ds))
     if resp:
         records.append({"kind": "respiration", "date": ds, "data": resp})
+
+    # 全天心率
+    hr = _safe(lambda: api.get_heart_rates(ds))
+    if hr:
+        records.append({"kind": "heart_rate", "date": ds, "data": hr})
+
+    # 当天的运动记录
+    acts = _safe(lambda: api.get_activities_by_date(ds, ds))
+    if acts:
+        records.append({"kind": "activities", "date": ds, "data": acts})
 
     return records
 
